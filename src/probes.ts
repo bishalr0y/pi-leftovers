@@ -22,6 +22,10 @@ export interface ProbeDefinition {
   readonly validateOutput: (stdout: string) => boolean;
 }
 
+const reservedEnv = new Set([
+  "PATH", "HOME", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "TMPDIR", "LANG", "LC_ALL", "CI", "NO_COLOR", "NO_UPDATE_NOTIFIER",
+]);
+
 export interface TrustedCommandOptions {
   /** Caller's trusted installation roots, never paths from session history. */
   readonly trustedRoots: readonly string[];
@@ -29,6 +33,11 @@ export interface TrustedCommandOptions {
   readonly binDirectories: readonly string[];
   readonly timeoutMs?: number;
   readonly maxOutputBytes?: number;
+  /**
+   * Extra uppercase environment entries. Never overrides PATH/HOME/scratch dirs.
+   * Homebrew uses this for HOMEBREW_NO_AUTO_UPDATE and related offline flags.
+   */
+  readonly extraEnv?: Readonly<Record<string, string>>;
 }
 
 export interface InventoryProbeOptions extends TrustedCommandOptions {
@@ -83,13 +92,28 @@ async function resolveProgram(program: string, bins: string[], roots: string[]):
   return { reason: "unavailable" };
 }
 
+function extraEnvironment(extraEnv: Readonly<Record<string, string>> | undefined): Record<string, string> | undefined {
+  if (!extraEnv) return undefined;
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(extraEnv)) {
+    if (reservedEnv.has(key)) continue;
+    if (!/^[A-Z][A-Z0-9_]{0,63}$/.test(key) || typeof value !== "string"
+      || value.length > 256 || !/^[A-Za-z0-9._/=+-]*$/.test(value)) {
+      throw new Error("Invalid extra environment");
+    }
+    env[key] = value;
+  }
+  return env;
+}
+
 function collect({ executable, executableStamp }: PinnedProgram, args: readonly string[], cwd: string, bins: string[],
-  timeoutMs: number, cap: number, signal?: AbortSignal): Promise<ProbeResult> {
+  timeoutMs: number, cap: number, extraEnv: Record<string, string> | undefined, signal?: AbortSignal): Promise<ProbeResult> {
   if (signal?.aborted) return Promise.resolve(unknown("cancelled"));
   return new Promise((resolve) => {
     const child = spawn(executable, args, {
       cwd, shell: false, detached: true, stdio: ["ignore", "pipe", "pipe"],
       env: {
+        ...extraEnv,
         PATH: bins.join(delimiter), HOME: cwd, XDG_CONFIG_HOME: cwd, XDG_CACHE_HOME: cwd,
         TMPDIR: cwd, LANG: "C", LC_ALL: "C", CI: "true", NO_COLOR: "1", NO_UPDATE_NOTIFIER: "1",
       },
@@ -135,6 +159,7 @@ function collect({ executable, executableStamp }: PinnedProgram, args: readonly 
 export function createTrustedCommandRunner(options: TrustedCommandOptions) {
   const trustedRoots = [...options.trustedRoots];
   const binDirectories = [...options.binDirectories];
+  const extraEnv = extraEnvironment(options.extraEnv);
   const { timeoutMs = 5000, maxOutputBytes = 1024 * 1024 } = options;
   if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30_000
     || !Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 1 || maxOutputBytes > 4 * 1024 * 1024) {
@@ -163,7 +188,7 @@ export function createTrustedCommandRunner(options: TrustedCommandOptions) {
       }
       const executableStamp = createHash("sha256").update(JSON.stringify(stamps)).digest("hex");
       if (expected && (resolved.path !== expected.executable || executableStamp !== expected.executableStamp)) return unknown("unsafe");
-      return await collect({ executable: resolved.path, executableStamp }, args, scratch, bins, timeoutMs, maxOutputBytes, signal);
+      return await collect({ executable: resolved.path, executableStamp }, args, scratch, bins, timeoutMs, maxOutputBytes, extraEnv, signal);
     } catch (error) {
       return unknown(osReason(error));
     } finally {
