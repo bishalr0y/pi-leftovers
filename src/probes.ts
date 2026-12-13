@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import { constants } from "node:fs";
 import { access, mkdtemp, realpath, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -21,8 +22,7 @@ export interface ProbeDefinition {
   readonly validateOutput: (stdout: string) => boolean;
 }
 
-export interface InventoryProbeOptions {
-  readonly definitions: readonly ProbeDefinition[];
+export interface TrustedCommandOptions {
   /** Caller's trusted installation roots, never paths from session history. */
   readonly trustedRoots: readonly string[];
   /** Ordered trusted PATH entries contained by those roots. Never inherits PATH. */
@@ -30,6 +30,18 @@ export interface InventoryProbeOptions {
   readonly timeoutMs?: number;
   readonly maxOutputBytes?: number;
 }
+
+export interface InventoryProbeOptions extends TrustedCommandOptions {
+  readonly definitions: readonly ProbeDefinition[];
+}
+
+type PinnedProgram = { readonly executable: string; readonly executableStamp: string };
+type TrustedCommand = {
+  readonly program: string;
+  readonly helpers?: readonly string[];
+  readonly args: readonly string[];
+  readonly expected?: PinnedProgram;
+};
 
 function osReason(error: unknown): UnknownReason {
   const code = (error as NodeJS.ErrnoException | undefined)?.code;
@@ -51,7 +63,7 @@ async function directory(path: string): Promise<string | undefined> {
   return canonical;
 }
 
-async function resolveProgram(program: string, bins: string[], roots: string[]): Promise<{ path: string } | { reason: UnknownReason }> {
+async function resolveProgram(program: string, bins: string[], roots: string[]): Promise<{ path: string; stamp: readonly unknown[] } | { reason: UnknownReason }> {
   if (!/^[A-Za-z0-9_][A-Za-z0-9_.+-]*$/.test(program)) return { reason: "unsafe" };
   for (const bin of bins) {
     let path: string;
@@ -62,14 +74,16 @@ async function resolveProgram(program: string, bins: string[], roots: string[]):
       if (reason === "unavailable") continue;
       return { reason };
     }
-    if (!roots.some((root) => contains(root, path)) || !(await stat(path)).isFile()) return { reason: "unsafe" };
+    if (!roots.some((root) => contains(root, path))) return { reason: "unsafe" };
+    const file = await stat(path);
+    if (!file.isFile()) return { reason: "unsafe" };
     await access(path, constants.X_OK);
-    return { path };
+    return { path, stamp: [path, file.dev, file.ino, file.size, file.mode, file.ctimeMs, file.mtimeMs] };
   }
   return { reason: "unavailable" };
 }
 
-function collect(executable: string, args: readonly string[], cwd: string, bins: string[],
+function collect({ executable, executableStamp }: PinnedProgram, args: readonly string[], cwd: string, bins: string[],
   timeoutMs: number, cap: number, signal?: AbortSignal): Promise<ProbeResult> {
   if (signal?.aborted) return Promise.resolve(unknown("cancelled"));
   return new Promise((resolve) => {
@@ -111,62 +125,72 @@ function collect(executable: string, args: readonly string[], cwd: string, bins:
       clearTimeout(timer);
       signal?.removeEventListener("abort", abort);
       resolve(failure ? unknown(failure) : code === 0
-        ? { status: "ok", executable, stdout: Buffer.concat(chunks).toString("utf8") }
+        ? { status: "ok", executable, executableStamp, stdout: Buffer.concat(chunks).toString("utf8") }
         : unknown("failed"));
     });
   });
+}
+
+/** Internal process boundary. Callers must enforce their operation-specific argv allowlist. */
+export function createTrustedCommandRunner(options: TrustedCommandOptions) {
+  const trustedRoots = [...options.trustedRoots];
+  const binDirectories = [...options.binDirectories];
+  const { timeoutMs = 5000, maxOutputBytes = 1024 * 1024 } = options;
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30_000
+    || !Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 1 || maxOutputBytes > 4 * 1024 * 1024) {
+    throw new RangeError("Invalid subprocess limits");
+  }
+
+  return async ({ program, helpers = [], args, expected }: TrustedCommand, signal?: AbortSignal): Promise<ProbeResult> => {
+    if (signal?.aborted) return unknown("cancelled");
+    if (process.platform !== "linux" && process.platform !== "darwin") return unknown("unsafe");
+    let scratch: string | undefined;
+    try {
+      const roots = await Promise.all(trustedRoots.map(directory));
+      const bins = await Promise.all(binDirectories.map(directory));
+      if (!roots.length || !bins.length || !roots.every((path) => path !== undefined)
+        || !bins.every((path) => path !== undefined) || !bins.every((path) => roots.some((root) => contains(root, path)))) {
+        return unknown("unsafe");
+      }
+      scratch = await mkdtemp(join(tmpdir(), "pi-leftovers-probe-"));
+      const resolved = await resolveProgram(program, bins, roots);
+      if ("reason" in resolved) return unknown(resolved.reason);
+      const stamps = [resolved.stamp];
+      for (const helper of helpers) {
+        const resolvedHelper = await resolveProgram(helper, bins, roots);
+        if ("reason" in resolvedHelper) return unknown(resolvedHelper.reason);
+        stamps.push(resolvedHelper.stamp);
+      }
+      const executableStamp = createHash("sha256").update(JSON.stringify(stamps)).digest("hex");
+      if (expected && (resolved.path !== expected.executable || executableStamp !== expected.executableStamp)) return unknown("unsafe");
+      return await collect({ executable: resolved.path, executableStamp }, args, scratch, bins, timeoutMs, maxOutputBytes, signal);
+    } catch (error) {
+      return unknown(osReason(error));
+    } finally {
+      if (scratch) await rm(scratch, { recursive: true, force: true }).catch(() => {});
+    }
+  };
 }
 
 /** Run only trusted adapter definitions. This is not a sandbox for untrusted binaries. */
 export function createInventoryProbe(options: InventoryProbeOptions): ReadOnlyProbe {
   const definitions = new Map(options.definitions.map((definition) => [definition.id, definition]));
   if (definitions.size !== options.definitions.length) throw new Error("Duplicate inventory probe ID");
-  const trustedRoots = [...options.trustedRoots];
-  const binDirectories = [...options.binDirectories];
-  const { timeoutMs = 5000, maxOutputBytes = 1024 * 1024 } = options;
-  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 30_000
-    || !Number.isSafeInteger(maxOutputBytes) || maxOutputBytes < 1 || maxOutputBytes > 4 * 1024 * 1024) {
-    throw new RangeError("Invalid inventory probe limits");
-  }
-
+  const run = createTrustedCommandRunner(options);
   return {
     async run(request, signal) {
       if (signal?.aborted) return unknown("cancelled");
       const definition = definitions.get(request.id);
-      if ((process.platform !== "linux" && process.platform !== "darwin") || !definition?.offline
-        || (request.context !== undefined && request.context !== "local")
+      if (!definition?.offline || (request.context !== undefined && request.context !== "local")
         || !Array.isArray(request.parameters) || request.parameters.length > 32
-        || request.parameters.some((arg) => typeof arg !== "string" || arg.length > 4096 || arg.includes("\0"))) {
-        return unknown("unsafe");
-      }
+        || request.parameters.some((arg) => typeof arg !== "string" || arg.length > 4096 || arg.includes("\0"))) return unknown("unsafe");
       let args: readonly string[] | undefined;
       try { args = definition.args(request.parameters); } catch { return unknown("unsafe"); }
       if (!args) return unknown("unsafe");
-      let scratch: string | undefined;
-      try {
-        const roots = await Promise.all(trustedRoots.map(directory));
-        const bins = await Promise.all(binDirectories.map(directory));
-        if (!roots.length || !bins.length || !roots.every((path) => path !== undefined)
-          || !bins.every((path) => path !== undefined) || !bins.every((path) => roots.some((root) => contains(root, path)))) {
-          return unknown("unsafe");
-        }
-        const resolved = await resolveProgram(definition.program, bins, roots);
-        if ("reason" in resolved) return unknown(resolved.reason);
-        for (const helper of definition.helpers ?? []) {
-          const resolvedHelper = await resolveProgram(helper, bins, roots);
-          if ("reason" in resolvedHelper) return unknown(resolvedHelper.reason);
-        }
-        if (signal?.aborted) return unknown("cancelled");
-        scratch = await mkdtemp(join(tmpdir(), "pi-leftovers-probe-"));
-        const result = await collect(resolved.path, args, scratch, bins, timeoutMs, maxOutputBytes, signal);
-        if (result.status === "unknown") return result;
-        try { return definition.validateOutput(result.stdout) ? result : unknown("bad-output"); }
-        catch { return unknown("bad-output"); }
-      } catch (error) {
-        return unknown(osReason(error));
-      } finally {
-        if (scratch) await rm(scratch, { recursive: true, force: true }).catch(() => {});
-      }
+      const result = await run({ program: definition.program, helpers: definition.helpers, args }, signal);
+      if (result.status === "unknown") return result;
+      try { return definition.validateOutput(result.stdout) ? result : unknown("bad-output"); }
+      catch { return unknown("bad-output"); }
     },
   };
 }

@@ -9,7 +9,7 @@ import { isNpmPackageName } from "./npm-spec.ts";
 import { detectNpm } from "./npm.ts";
 
 type ObjectRow = Record<string, unknown>;
-type Scope = { prefix: string; root: string; executable: string; parameters: readonly string[]; exists: boolean };
+type Scope = { prefix: string; root: string; executable: string; executableStamp?: string; parameters: readonly string[]; exists: boolean };
 type Unknown = { status: "unknown"; reason: string };
 type CurrentInventory = Unknown | { status: "ok"; scope: string; inspections: readonly Inspection[] };
 type Directory = { status: "directory"; stats: Stats } | { status: "missing" | "unsafe" };
@@ -45,7 +45,7 @@ async function packageDirectory(scope: Scope, name: string): Promise<Directory> 
   return directoryAt(join(scope.root, name));
 }
 
-async function readManifest(location: string): Promise<ObjectRow | undefined> {
+async function readManifest(location: string): Promise<{ manifest: ObjectRow; stamp: string } | undefined> {
   const path = join(location, "package.json");
   const cap = 256 * 1024;
   try {
@@ -64,13 +64,20 @@ async function readManifest(location: string): Promise<ObjectRow | undefined> {
         read += part.bytesRead;
       }
       if (read !== stats.size) return undefined;
-      return object(JSON.parse(bytes.toString("utf8", 0, read)));
+      const final = await fd.stat();
+      if (final.ctimeMs !== stats.ctimeMs || final.mtimeMs !== stats.mtimeMs) return undefined;
+      const manifest = object(JSON.parse(bytes.toString("utf8", 0, read)));
+      return manifest && { manifest, stamp: fileStamp(stats) };
     } finally {
       await fd.close();
     }
   } catch {
     return undefined;
   }
+}
+
+function fileStamp({ dev, ino, ctimeMs, birthtimeMs, mtimeMs, size }: Stats): string {
+  return `${dev}:${ino}:${ctimeMs}:${birthtimeMs}:${mtimeMs}:${size}`;
 }
 
 async function readScope(probe: ReadOnlyProbe, prefix?: string, executable?: string, signal?: AbortSignal): Promise<Scope | Unknown> {
@@ -89,7 +96,7 @@ async function readScope(probe: ReadOnlyProbe, prefix?: string, executable?: str
   const lib = await directoryAt(join(detectedPrefix, "lib"));
   const modules = lib.status === "directory" ? await directoryAt(root) : lib;
   if (modules.status === "unsafe") return unknown("npm root is not a verified local directory");
-  return { prefix: detectedPrefix, root, executable: reply.executable, parameters, exists: modules.status === "directory" };
+  return { prefix: detectedPrefix, root, executable: reply.executable, executableStamp: reply.executableStamp, parameters, exists: modules.status === "directory" };
 }
 
 function reportsProblems(row: ObjectRow): boolean {
@@ -109,7 +116,7 @@ async function readList(probe: ReadOnlyProbe, scope: Scope, name?: string, signa
     reply = await probe.run({ id: "npm.list", parameters: scope.parameters }, signal);
   }
   if (reply.status === "unknown") return unknown(`npm list: ${reply.reason}`);
-  if (reply.executable !== scope.executable) return unknown("npm executable changed between probes");
+  if (reply.executable !== scope.executable || reply.executableStamp !== scope.executableStamp) return unknown("npm executable changed between probes");
   try {
     const tree = object(JSON.parse(reply.stdout));
     if (!tree || tree.name !== "lib" || reportsProblems(tree)) return unknown("Incomplete npm inventory");
@@ -140,14 +147,16 @@ async function inspectItem(identity: InstallIdentity, scope: Scope, items: Map<s
     || (item.path !== undefined && item.path !== location) || (item.name !== undefined && item.name !== name)) {
     return unverified(identity, "Linked, overridden, or mismatched npm inventory entry");
   }
-  const manifest = await readManifest(location);
+  const observed = await readManifest(location);
   const version = typeof item.version === "string" && installedVersion.test(item.version) ? item.version : undefined;
-  if (!version || manifest?.name !== name || manifest.version !== version) {
+  if (!version || observed?.manifest.name !== name || observed.manifest.version !== version) {
     return unverified(identity, "npm inventory and package manifest disagree");
   }
   const { mtimeMs } = directory.stats;
   return {
-    status: "installed", fingerprint: { ...identity, executable: scope.executable, location, version },
+    status: "installed", fingerprint: { ...identity, executable: scope.executable, location, version,
+      ...(scope.executableStamp === undefined ? {} : { executableStamp: scope.executableStamp }),
+      instanceId: `${fileStamp(directory.stats)}|${observed.stamp}` },
     installedAt: Number.isFinite(mtimeMs) && mtimeMs > 0 ? mtimeMs : null,
   };
 }
@@ -200,13 +209,13 @@ export function createNpmManager(): NpmManager {
       }
       return results;
     },
-    async revalidate(expected, probe) {
+    async revalidate(expected, probe, signal) {
       const { manager, scope: prefix, normalizedName } = expected;
       const identity = { manager, scope: prefix, normalizedName };
       if (!isNpmIdentity(identity) || !isNpmLocalPath(expected.executable)) return unverified(identity, "Invalid npm fingerprint");
-      const scope = await readScope(probe, prefix, expected.executable);
+      const scope = await readScope(probe, prefix, expected.executable, signal);
       if ("status" in scope) return unverified(identity, scope.reason);
-      const items = await readList(probe, scope, normalizedName);
+      const items = await readList(probe, scope, normalizedName, signal);
       return items instanceof Map ? inspectItem(identity, scope, items) : unverified(identity, items.reason);
     },
     plan(evidence, { fingerprint }) {

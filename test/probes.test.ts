@@ -107,7 +107,10 @@ test("does not follow executable or interpreter links out of trusted roots", asy
   assert.deepEqual(await runner([definition("outside")]).run(request("fixture")), unknown("unsafe"));
   assert.deepEqual(await runner([definition("inside", { helpers: ["outside"] })]).run(request("fixture")), unknown("unsafe"));
   const result = await runner([definition("inside-link")]).run(request("fixture"));
-  assert.deepEqual(result, { status: "ok", executable: await realpath(target), stdout: "trusted" });
+  assert.equal(result.status, "ok");
+  assert.equal(result.executable, await realpath(target));
+  assert.equal(result.stdout, "trusted");
+  assert.match(result.executableStamp ?? "", /^[a-f0-9]{64}$/);
   assert.deepEqual(await runner([definition("inside")], { binDirectories: [hostile] }).run(request("fixture")), unknown("unsafe"));
 });
 

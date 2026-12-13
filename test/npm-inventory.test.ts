@@ -79,7 +79,9 @@ test("records current scope separately and verifies scoped registry packages and
   if (result.status !== "ok") return;
   assert.equal(result.scope, a);
   const scoped = installed(result.inspections[0]);
-  assert.deepEqual(scoped.fingerprint, { ...identity(a), executable, location: join(rootOf(a), tool), version: "1.2.3" });
+  const { instanceId, ...fingerprint } = scoped.fingerprint;
+  assert.ok(instanceId);
+  assert.deepEqual(fingerprint, { ...identity(a), executable, location: join(rootOf(a), tool), version: "1.2.3" });
   assert.ok(scoped.installedAt && scoped.installedAt > 0);
   assert.deepEqual(result.inspections[2], { status: "absent", identity: identity(a, "gone") });
   assert.deepEqual(requests, [{ id: "npm.root", parameters: [] }, { id: "npm.list", parameters: [] }]);
@@ -162,6 +164,13 @@ test("produces exact pinned data-only argv and reinspects the selected package f
   const fresh = installed(await manager.revalidate(verified.fingerprint, probe));
   assert.equal(sameFingerprint(fresh.fingerprint, verified.fingerprint), true);
   assert.deepEqual(requests.slice(2), [{ id: "npm.root", parameters: [a] }, { id: "npm.package", parameters: [tool, a] }]);
+
+  const oldPath = join(rootOf(a), tool);
+  await rm(oldPath, { recursive: true });
+  await manifest(a, tool, "1.2.3");
+  const replaced = installed(await manager.revalidate(verified.fingerprint, probe));
+  assert.equal(replaced.fingerprint.version, verified.fingerprint.version);
+  assert.equal(sameFingerprint(replaced.fingerprint, verified.fingerprint), false);
 
   await manifest(a, tool, "1.2.4");
   const changed = fakeInventoryProbe(a, { "npm.package": () => ok(recorded.targeted.replace("1.2.3", "1.2.4")) });
