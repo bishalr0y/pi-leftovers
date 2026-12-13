@@ -278,9 +278,10 @@ export async function scanEvidence({ agentDir, sessionsRoot, detectors = [npmEvi
 }
 
 /** Resolve one provenance reference on demand. Re-detect the item before trusting its cached attribution. */
-export async function readEvidenceCall(reference: EvidenceReference): Promise<ShellCall | undefined> {
+export async function readEvidenceCall(reference: EvidenceReference, signal?: AbortSignal): Promise<ShellCall | undefined> {
+  signal?.throwIfAborted();
   if (!Number.isSafeInteger(reference.callIndex) || reference.callIndex < 0
     || !equalStamp(await getStamp(reference.file), reference.stamp)) return undefined;
-  const calls = await readSession(reference.file);
+  const calls = await readSession(reference.file, undefined, signal);
   return equalStamp(await getStamp(reference.file), reference.stamp) ? calls[reference.callIndex] : undefined;
 }

@@ -54,6 +54,10 @@ export interface InstallFingerprint extends InstallIdentity {
   readonly executable: string;
   readonly location: string;
   readonly version: string | null;
+  /** A local filesystem observation of this executable and its required helpers. */
+  readonly executableStamp?: string;
+  /** A local observation used to detect replacement even at the same version. */
+  readonly instanceId?: string;
   /** An immutable manager-provided identifier if available (not a timestamp). */
   readonly immutableId?: string;
 }
@@ -93,7 +97,7 @@ export interface ProbeRequest {
 }
 
 export type ProbeResult =
-  | { readonly status: "ok"; readonly stdout: string; readonly executable: string }
+  | { readonly status: "ok"; readonly stdout: string; readonly executable: string; readonly executableStamp?: string }
   | {
       readonly status: "unknown";
       readonly reason: "unavailable" | "denied" | "unsafe" | "timeout" | "cancelled" | "output-limit" | "failed" | "bad-output";
@@ -109,7 +113,7 @@ export interface Manager {
   detect(command: ParsedCommand): readonly InstallEvidence[];
   inspect(identities: readonly InstallIdentity[], probe: ReadOnlyProbe): Promise<readonly Inspection[]>;
   /** Must inspect fresh state; do not return a previously cached inspection. */
-  revalidate(expected: InstallFingerprint, probe: ReadOnlyProbe): Promise<Inspection>;
+  revalidate(expected: InstallFingerprint, probe: ReadOnlyProbe, signal?: AbortSignal): Promise<Inspection>;
   /** Return data only. Only verified installed inspections can reach this method. */
   plan(evidence: InstallEvidence, inspection: InstalledInspection): RemovalPlan;
 }
@@ -120,7 +124,8 @@ export function sameIdentity(a: InstallIdentity, b: InstallIdentity): boolean {
 
 export function sameFingerprint(a: InstallFingerprint, b: InstallFingerprint): boolean {
   return sameIdentity(a, b) && a.executable === b.executable && a.location === b.location
-    && a.version === b.version && a.immutableId === b.immutableId;
+    && a.version === b.version && a.immutableId === b.immutableId
+    && a.instanceId === b.instanceId && a.executableStamp === b.executableStamp;
 }
 
 export function planRemoval(manager: Pick<Manager, "id" | "plan">, evidence: InstallEvidence, inspection: Inspection): RemovalPlan {
