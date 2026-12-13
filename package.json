@@ -20,6 +20,7 @@
   "scripts": {
     "typecheck": "tsc --noEmit",
     "test": "node --test",
+    "test:integration": "node --test test/cleanup.integration.test.ts",
     "check": "npm run typecheck && npm test"
   },
   "peerDependencies": {

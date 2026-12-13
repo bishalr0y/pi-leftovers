@@ -46,6 +46,12 @@ npm run check        # typecheck and run all tests
 npm pack --dry-run   # inspect package contents without publishing
 ```
 
+The isolated cleanup-loop integration test uses the real npm next to the running Node, local fixture tarballs, and temporary HOME, Pi agent directory and npm prefixes. It blocks socket and DNS use in the test and fixture-setup processes, and runs npm with offline, script-disabled flags. It is skipped if npm is not next to Node (for example, under `npm exec --package=node@…`), unless required:
+
+```sh
+LEFTOVERS_INTEGRATION_REQUIRED=1 npm run test:integration
+```
+
 For a focused test run, pass a file or a name filter to Node's test runner:
 
 ```sh
