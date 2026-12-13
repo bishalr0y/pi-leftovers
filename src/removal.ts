@@ -36,6 +36,17 @@ export type RemovalOutcome =
   | { readonly status: "removed"; readonly historyRecorded: boolean; readonly warning?: string };
 
 type Invoke = (proposal: RemovalProposal, signal?: AbortSignal) => Promise<ProbeResult>;
+/** Manager-specific allowlist for the exact reviewed argv; `approved` maps each approved scope to its pinned executable. */
+export type PlanValidator = (plan: RemovalPlan, fingerprint: InstallFingerprint, approved: ReadonlyMap<string, string>) => plan is ArgvPlan;
+
+export const validateNpmPlan: PlanValidator = (plan, fingerprint, approved): plan is ArgvPlan => {
+  const { scope, normalizedName, executable, location, executableStamp, instanceId } = fingerprint;
+  return fingerprint.manager === "npm" && isNpmPackageName(normalizedName) && approved.get(scope) === executable
+    && /^[a-f0-9]{64}$/.test(executableStamp ?? "") && Boolean(instanceId)
+    && location === join(scope, "lib", "node_modules", normalizedName)
+    && plan.kind === "argv" && plan.executable === executable
+    && exactArgv(plan.args, [...npmOfflineFlags, `--prefix=${scope}`, "uninstall", "--", normalizedName]);
+};
 type Pending = { readonly evidence: InstallEvidence; readonly before: InstalledInspection; readonly all: boolean; readonly reference?: EvidenceReference };
 
 function exactArgv(a: readonly string[], b: readonly string[]): boolean {
@@ -50,30 +61,24 @@ function matchesSource(a: ShellCall, b: ShellCall): boolean {
 const blocked = (reason: string) => ({ status: "blocked" as const, reason });
 
 /** Consent and validation boundary. Invoke and inventory dependencies are trusted application code, never transcript data. */
-export function createRemovalExecutor({ targets, state, probe, invoke, manager = createNpmManager(), now }: {
+export function createRemovalExecutor({ targets, state, probe, invoke, manager = createNpmManager(), validate = validateNpmPlan, now }: {
   readonly targets: readonly Target[];
   readonly state: State;
   readonly probe: ReadOnlyProbe;
   readonly invoke: Invoke;
   readonly manager?: Pick<Manager, "id" | "plan" | "revalidate">;
+  readonly validate?: PlanValidator;
   readonly now?: () => number;
 }) {
   const approved = new Map<string, string>();
   for (const { scope, executable } of targets) {
-    if (!isNpmLocalPath(scope) || !isNpmLocalPath(executable) || approved.has(scope)) throw new Error("Invalid or ambiguous npm removal scope");
+    if (!isNpmLocalPath(scope) || !isNpmLocalPath(executable) || approved.has(scope)) throw new Error("Invalid or ambiguous removal scope");
     approved.set(scope, executable);
   }
   const pending = new WeakMap<RemovalProposal, Pending>();
   let running = false;
-
-  function validatePlan(plan: RemovalPlan, fingerprint: InstallFingerprint): plan is ArgvPlan {
-    const { scope, normalizedName, executable, location, executableStamp, instanceId } = fingerprint;
-    return fingerprint.manager === "npm" && isNpmPackageName(normalizedName) && approved.get(scope) === executable
-      && /^[a-f0-9]{64}$/.test(executableStamp ?? "") && Boolean(instanceId)
-      && location === join(scope, "lib", "node_modules", normalizedName)
-      && plan.kind === "argv" && plan.executable === executable
-      && exactArgv(plan.args, [...npmOfflineFlags, `--prefix=${scope}`, "uninstall", "--", normalizedName]);
-  }
+  const validatePlan = (plan: RemovalPlan, fingerprint: InstallFingerprint): plan is ArgvPlan =>
+    fingerprint.manager === manager.id && validate(plan, fingerprint, approved);
 
   async function evaluate(evidence: InstallEvidence, inspection: InstalledInspection, all: boolean): Promise<ArgvPlan | undefined> {
     const decisions = await state.read();
@@ -86,13 +91,13 @@ export function createRemovalExecutor({ targets, state, probe, invoke, manager =
 
   return {
     async prepare({ mode, inspection, evidence, all = false, reference }: RemovalReview): Promise<RemovalPreparation> {
-      if (mode !== "tui" || manager.id !== "npm" || inspection.status !== "installed") return blocked("This item cannot be removed in the current mode or inventory state.");
+      if (mode !== "tui" || inspection.status !== "installed" || inspection.fingerprint.manager !== manager.id) return blocked("This item cannot be removed in the current mode or inventory state.");
       try {
         const original = structuredClone(evidence);
         const before = structuredClone(inspection);
         const source = reference && structuredClone(reference);
         const plan = await evaluate(original, before, all);
-        if (!plan) return blocked("Removal eligibility or an approved npm plan could not be verified.");
+        if (!plan) return blocked("Removal eligibility or an approved plan could not be verified.");
         const proposal = Object.freeze({
           fingerprint: Object.freeze({ ...before.fingerprint }),
           plan: Object.freeze({ kind: "argv" as const, executable: plan.executable, args: Object.freeze([...plan.args]) }),
@@ -134,7 +139,7 @@ export function createRemovalExecutor({ targets, state, probe, invoke, manager =
         signal?.throwIfAborted();
         invoked = true;
         const result = await invoke(proposal, signal);
-        if (result.status !== "ok") return { status: "failed", reason: `npm removal did not finish successfully (${result.reason}).` };
+        if (result.status !== "ok") return { status: "failed", reason: `${manager.id} removal did not finish successfully (${result.reason}).` };
         succeeded = true;
         if (result.executable !== proposal.plan.executable || result.executableStamp !== proposal.fingerprint.executableStamp) {
           return { status: "unverified", reason: "The invocation did not confirm the reviewed executable." };
@@ -142,7 +147,7 @@ export function createRemovalExecutor({ targets, state, probe, invoke, manager =
         signal?.throwIfAborted();
         const after = await manager.revalidate(before.fingerprint, probe, signal);
         if (after.status !== "absent" || !sameIdentity(before.fingerprint, after.identity)) {
-          return { status: "unverified", reason: "npm exited successfully, but absence in the original scope could not be verified." };
+          return { status: "unverified", reason: `${manager.id} exited successfully, but absence in the original scope could not be verified.` };
         }
         signal?.throwIfAborted();
         try {
@@ -152,7 +157,7 @@ export function createRemovalExecutor({ targets, state, probe, invoke, manager =
           return { status: "removed", historyRecorded: false, warning: "Removal was verified, but history could not be saved." };
         }
       } catch {
-        if (succeeded) return { status: "unverified", reason: "npm exited successfully, but the final inspection did not complete." };
+        if (succeeded) return { status: "unverified", reason: `${manager.id} exited successfully, but the final inspection did not complete.` };
         if (invoked) return { status: "failed", reason: "The removal invocation did not complete." };
         return blocked("Removal verification did not complete.");
       } finally {

@@ -1,0 +1,5 @@
+fx-multi v0.1.0 (/fixture/cargo/fx-multi):
+    fx-one
+    fx-two
+fx-single v1.2.3 (/fixture/cargo/fx-single):
+    fx-single
