@@ -40,6 +40,8 @@ export interface InstallEvidence {
   readonly command: ParsedCommand;
   readonly manager: string;
   readonly requestedName: string;
+  /** Canonical package name, independent of any verified installation scope. */
+  readonly normalizedName: string;
   /** Requested specifier or tag, never an observed installation version. */
   readonly requestedVersion?: string;
   /** null if no specific identity can be attributed yet. */
@@ -126,7 +128,7 @@ export function planRemoval(manager: Pick<Manager, "id" | "plan">, evidence: Ins
     return { kind: "manual", reason: inspection.status === "unknown" ? inspection.reason : "Item is absent" };
   }
   if (!evidence.identity || evidence.manager !== manager.id || evidence.identity.manager !== manager.id
-    || !sameIdentity(evidence.identity, inspection.fingerprint)) {
+    || evidence.identity.normalizedName !== evidence.normalizedName || !sameIdentity(evidence.identity, inspection.fingerprint)) {
     return { kind: "manual", reason: "Installation identity is not verified" };
   }
   if (evidence.manualOnly || evidence.command.context.sudo || evidence.uncertainty.length || evidence.command.uncertainty.length) {

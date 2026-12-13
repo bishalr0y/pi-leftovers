@@ -22,7 +22,8 @@ const opaqueBuiltins = new Set([
   "read", "getopts", "hash", "declare", "typeset", "local", "pushd", "popd", "builtin", "command", "deactivate", "logout",
 ]);
 const scopeKeys = new Set([
-  "HOME", "NPM_CONFIG_PREFIX", "npm_config_prefix", "NPM_CONFIG_GLOBAL", "npm_config_global",
+  "HOME", "PREFIX", "DESTDIR", "NPM_CONFIG_PREFIX", "npm_config_prefix", "NPM_CONFIG_GLOBAL", "npm_config_global",
+  "NPM_CONFIG_DRY_RUN", "npm_config_dry_run",
   "NPM_CONFIG_LOCATION", "npm_config_location", "NPM_CONFIG_USERCONFIG", "npm_config_userconfig",
   "VIRTUAL_ENV", "PIP_TARGET", "PIP_PREFIX", "PIP_CONFIG_FILE", "UV_PROJECT_ENVIRONMENT", "UV_TOOL_DIR",
   "PIPX_HOME", "CARGO_HOME", "CARGO_INSTALL_ROOT", "GOBIN", "GOPATH", "HOMEBREW_PREFIX",
@@ -157,7 +158,7 @@ function withAssignments(context: Context, words: Word[]): Pick<Prefix, "context
     const pair = assignment(word);
     if (!pair) continue;
     const [key, value] = pair;
-    if (opaqueScopeKeys.has(key)) unsafeScope = true;
+    if (opaqueScopeKeys.has(key) || (/^npm_config_/i.test(key) && !scopeKeys.has(key))) unsafeScope = true;
     if (!scopeKeys.has(key) || word.dynamic) continue;
     scopeOverrides[key] = value;
     if (key === "VIRTUAL_ENV") virtualEnv = value ? resolve(context.cwd, value) : null;

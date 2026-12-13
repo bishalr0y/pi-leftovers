@@ -1,4 +1,5 @@
 import { posix } from "node:path";
+import { isNpmPackageName } from "./npm-spec.ts";
 import type { ProbeDefinition } from "./probes.ts";
 
 const npmFlags = [
@@ -11,10 +12,6 @@ const npmFlags = [
 
 function localPath(path: string): boolean {
   return /^\/(?:[A-Za-z0-9._@+ -]+\/)*[A-Za-z0-9._@+ -]+$/.test(path) && posix.normalize(path) === path;
-}
-
-function packageName(name: string): boolean {
-  return name.length <= 214 && /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]*$/.test(name);
 }
 
 /** Fixed npm inventory operations; no installation, removal, or inventory interpretation. */
@@ -49,7 +46,7 @@ export function npmProbeDefinitions(approvedPrefixes: readonly string[] = []): r
     {
       ...common, id: "npm.package", validateOutput: jsonObject,
       args([name, ...parameters]) {
-        if (name === undefined || !packageName(name)) return undefined;
+        if (name === undefined || !isNpmPackageName(name)) return undefined;
         const prefix = prefixArgs(parameters);
         return prefix && [...npmFlags, ...prefix, ...listArgs, "--", name];
       },
