@@ -36,12 +36,15 @@ jobs:
             echo "Tag $GITHUB_REF_NAME does not match package.json $version" >&2
             exit 1
           fi
-      # Trusted publishing needs npm ≥ 11.5.1. npm@latest (12) refuses Node 22.19.
-      # Do not set registry-url here: setup-node would write a dummy
-      # NODE_AUTH_TOKEN and npm would skip OIDC trusted publishing.
+      # Trusted publishing needs npm ≥ 11.5.1 and a registry-url .npmrc.
+      # Do not set NODE_AUTH_TOKEN: a dummy token makes npm skip OIDC.
+      # npm@latest (12) needs a newer Node than 22.19; install it on Node 24.
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm install -g npm@11.6.2
+      - run: npm --version
       - run: npm publish --access public --ignore-scripts
 
   github-release:
