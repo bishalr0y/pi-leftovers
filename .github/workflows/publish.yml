@@ -1,10 +1,15 @@
 name: Publish
 
-# Push a tag like v0.1.3 to publish that version to npm, then create the
-# GitHub release with that version's CHANGELOG.md section as its notes.
-# Uses npm trusted publishing (OIDC): no npm token is stored in GitHub.
-# One-time setup on npmjs.com: package Settings -> Trusted Publisher ->
-# GitHub Actions, owner bishalr0y, repository pi-leftovers, workflow publish.yml.
+# Same flow as pi-plan-limits: push a v* tag. This workflow publishes to npm
+# with trusted publishing (OIDC, no NPM_TOKEN), then creates the GitHub
+# release from that version's CHANGELOG.md section.
+#
+# npmjs.com → pi-leftovers → Settings → Trusted Publisher → GitHub Actions
+#   Organization or user: bishalr0y
+#   Repository: pi-leftovers
+#   Workflow filename: publish.yml
+#   Environment name: leave empty
+#   Allow npm publish: checked
 # If the package requires staged publishing, approve the release on npmjs.com.
 
 on:
@@ -16,17 +21,16 @@ permissions:
   id-token: write
 
 jobs:
-  publish:
-    runs-on: ubuntu-latest
+  # Checks stay on the same runner/Node as package-checks.yml. Node 24 +
+  # npm@latest fails two tests that pass on 22.19 / ubuntu-24.04.
+  check:
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 24
-          registry-url: https://registry.npmjs.org
+          node-version: 22.19.0
           cache: npm
-      # Trusted publishing needs npm 11.5.1 or newer.
-      - run: npm install -g npm@latest
       - run: npm ci
       - run: npm run check
       - name: Tag matches package.json version
@@ -36,12 +40,25 @@ jobs:
             echo "Tag $GITHUB_REF_NAME does not match package.json $version" >&2
             exit 1
           fi
+
+  # npm trusted publishing needs npm 11.5.1+ and Node 24, matching pi-plan-limits.
+  publish:
+    needs: check
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          cache: npm
+      - run: npm install -g npm@latest
+      - run: npm ci
       - run: npm publish --access public
 
   github-release:
     needs: publish
     runs-on: ubuntu-latest
-    # Only this job can write to the repository (create the release).
     permissions:
       contents: write
     steps:
@@ -56,7 +73,6 @@ jobs:
             exit 0
           fi
           version="${TAG#v}"
-          # The lines between "## [x.y.z]" and the next "## [" heading.
           awk -v v="$version" 'index($0, "## [" v "]") == 1 { f = 1; next } /^## \[/ { f = 0 } f' CHANGELOG.md > notes.md
           if ! grep -q '[^[:space:]]' notes.md; then
             echo "CHANGELOG.md has no section for $version" >&2
