@@ -1,0 +1,271 @@
+import { createHash, randomUUID } from "node:crypto";
+import { constants, type Stats } from "node:fs";
+import { lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { Manager, ShellCall, Uncertainty } from "./contracts.ts";
+import { isNpmPackageName } from "./npm-spec.ts";
+import { detectNpm } from "./npm.ts";
+import { discoverSessions, readSession, type SessionDiagnostic, type SessionFile } from "./sessions.ts";
+import { parseShellCall } from "./split.ts";
+
+const schemaVersion = 1;
+const maxCacheBytes = 1024 * 1024;
+const concurrency = 4;
+const uncertaintyValues = new Set<unknown>(["scope", "identity", "execution", "expansion"]);
+const exactVersion = /^v?(\d{1,6}\.\d{1,6}\.\d{1,6})$/;
+
+type Stamp = Pick<Stats, "size" | "mtimeMs" | "ctimeMs" | "dev" | "ino">;
+const stampKeys = ["size", "mtimeMs", "ctimeMs", "dev", "ino"] as const;
+type Datum = {
+  readonly manager: string;
+  readonly normalizedName: string;
+  /** Unbounded tags and ranges must not enter the cache. */
+  readonly selector: "none" | "redacted" | { readonly exact: string };
+  readonly timestamp: number;
+  readonly callIndex: number;
+  readonly manualOnly: boolean;
+  readonly sudo: boolean;
+  readonly uncertainty: readonly Uncertainty[];
+};
+
+export interface EvidenceReference {
+  readonly file: SessionFile;
+  readonly stamp: Stamp;
+  /** Position in the reader's result, valid only for this file snapshot. */
+  readonly callIndex: number;
+}
+
+export interface CachedEvidence extends Omit<Datum, "callIndex"> {
+  readonly reference: EvidenceReference;
+  /** Pi's encoded project directory name, derived at scan time, not written to cache. */
+  readonly project: string | undefined;
+}
+
+export interface EvidenceDetector extends Pick<Manager, "id" | "detect"> {
+  /** Increment when detector behavior or name validation changes. */
+  readonly version: number;
+  /** Allow only normalized package names, never a path, URL, or arbitrary argument. */
+  readonly isCacheableName: (name: string) => boolean;
+}
+
+export const npmEvidenceDetector: EvidenceDetector = {
+  id: "npm", version: 1, detect: detectNpm, isCacheableName: isNpmPackageName,
+};
+
+export interface EvidenceScanOptions {
+  readonly agentDir?: string;
+  readonly sessionsRoot?: string;
+  readonly detectors?: readonly EvidenceDetector[];
+  readonly onDiagnostic?: (diagnostic: SessionDiagnostic) => void;
+  /** Overrides file reads for instrumentation; production uses the read-only reader. */
+  readonly read?: typeof readSession;
+}
+
+export interface EvidenceScan {
+  readonly evidence: readonly CachedEvidence[];
+  readonly sessions: number;
+  readonly cacheHits: number;
+  readonly sessionReads: number;
+  /** Unreadable, changing, or incomplete files, whose results are not cached. */
+  readonly unstableSessions: number;
+}
+
+function record(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : undefined;
+}
+
+function digest(value: string): string {
+  return createHash("sha256").update(value).digest("hex");
+}
+
+function equalStamp(a: unknown, b: Stamp): boolean {
+  const row = record(a);
+  return Boolean(row && stampKeys.every((name) => row[name] === b[name]));
+}
+
+async function getStamp(file: SessionFile): Promise<Stamp | undefined> {
+  const rel = relative(file.root, file.path);
+  if (!isAbsolute(file.root) || !isAbsolute(file.path) || !rel || rel === ".." || rel.startsWith(`..${sep}`)
+    || isAbsolute(rel) || !file.path.endsWith(".jsonl")) return undefined;
+  try {
+    const stats = await lstat(file.path);
+    if (!stats.isFile() || await realpath(file.path) !== file.path) return undefined;
+    const { size, mtimeMs, ctimeMs, dev, ino } = stats;
+    return { size, mtimeMs, ctimeMs, dev, ino };
+  } catch {
+    return undefined;
+  }
+}
+
+function isPrivate(stats: Stats): boolean {
+  return (stats.mode & 0o077) === 0 && (process.getuid === undefined || stats.uid === process.getuid());
+}
+
+async function prepareCache(agentDir: string): Promise<string | undefined> {
+  try {
+    let path = await realpath(agentDir);
+    for (const name of ["leftovers", "cache"]) {
+      path = join(path, name);
+      try { await mkdir(path, { mode: 0o700 }); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+      const stats = await lstat(path);
+      if (!stats.isDirectory() || !isPrivate(stats) || await realpath(path) !== path) return undefined;
+    }
+    return path;
+  } catch {
+    return undefined; // cache is an optimization; a read-only scan still works
+  }
+}
+
+function cacheableName(value: unknown, detector: EvidenceDetector): value is string {
+  // Namespace/package names are deliberately retained as evidence. Reject
+  // common credential forms and long opaque runs even if valid name syntax.
+  return typeof value === "string" && value.length <= 214 && /^@?[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(value)
+    && detector.isCacheableName(value)
+    && !/(?:^|[@/._-])(?:github_pat_|gh[pousr]_|npm_|glpat[-_]|xox[baprs]-|sk[-_]|akia[0-9a-z])/i.test(value)
+    && !/[A-Za-z0-9]{24}/.test(value);
+}
+
+function validateDatum(value: unknown, detectors: Map<string, EvidenceDetector>): Datum | undefined {
+  const item = record(value);
+  if (!item || typeof item.manager !== "string") return undefined;
+  const detector = detectors.get(item.manager);
+  if (!detector || !cacheableName(item.normalizedName, detector) || !Number.isSafeInteger(item.timestamp)
+    || (item.timestamp as number) < 0 || !Number.isSafeInteger(item.callIndex) || (item.callIndex as number) < 0
+    || typeof item.manualOnly !== "boolean" || typeof item.sudo !== "boolean" || !Array.isArray(item.uncertainty)
+    || item.uncertainty.length > uncertaintyValues.size || !item.uncertainty.every((value) => uncertaintyValues.has(value))) return undefined;
+  const { manager, normalizedName, timestamp, callIndex, manualOnly, sudo, uncertainty, selector } = item;
+  const base = { manager, normalizedName, timestamp: timestamp as number, callIndex: callIndex as number,
+    manualOnly, sudo, uncertainty: uncertainty as Uncertainty[] };
+  if (selector === "none" || selector === "redacted") return { ...base, selector, manualOnly: manualOnly || selector === "redacted" };
+  const exact = record(selector)?.exact;
+  if (typeof exact !== "string" || exactVersion.exec(exact)?.[1] !== exact) return undefined;
+  return { ...base, selector: { exact } };
+}
+
+async function load(path: string, stamp: Stamp, registry: string, detectors: Map<string, EvidenceDetector>): Promise<Datum[] | undefined> {
+  try {
+    const file = await open(path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+    try {
+      const stat = await file.stat();
+      if (!stat.isFile() || stat.nlink !== 1 || !isPrivate(stat) || stat.size > maxCacheBytes) return undefined;
+      const data = record(JSON.parse(await file.readFile("utf8")));
+      if (data?.schema !== schemaVersion || data.registry !== registry || !equalStamp(data.stamp, stamp) || !Array.isArray(data.evidence)) return undefined;
+      const entries = data.evidence.map((value) => validateDatum(value, detectors));
+      return entries.every((value) => value !== undefined) ? entries : undefined;
+    } finally {
+      await file.close();
+    }
+  } catch {
+    return undefined;
+  }
+}
+
+async function save(path: string, stamp: Stamp, registry: string, evidence: Datum[]): Promise<void> {
+  const text = JSON.stringify({ schema: schemaVersion, registry, stamp, evidence });
+  if (Buffer.byteLength(text) > maxCacheBytes) return;
+  const temp = `${path}.${randomUUID()}.tmp`;
+  try {
+    const file = await open(temp, "wx", 0o600);
+    try { await file.writeFile(text); } finally { await file.close(); }
+    await rename(temp, path);
+  } catch {
+    await unlink(temp).catch(() => {});
+  }
+}
+
+function extract(calls: readonly ShellCall[], detectors: Map<string, EvidenceDetector>): Datum[] {
+  const data: Datum[] = [];
+  calls.forEach((call, callIndex) => {
+    if (!Number.isSafeInteger(call.timestamp) || call.timestamp < 0) return;
+    for (const command of parseShellCall(call)) {
+      for (const detector of detectors.values()) {
+        for (const item of detector.detect(command)) {
+          if (item.manager !== detector.id || !cacheableName(item.normalizedName, detector)) continue;
+          const version = item.requestedVersion === undefined ? undefined : exactVersion.exec(item.requestedVersion)?.[1];
+          const selector = item.requestedVersion === undefined ? "none" : version === undefined ? "redacted" : { exact: version };
+          const uncertainty = [...new Set([...item.uncertainty, ...command.uncertainty])].sort();
+          data.push({ manager: detector.id, normalizedName: item.normalizedName, selector, timestamp: call.timestamp, callIndex,
+            sudo: command.context.sudo, uncertainty,
+            manualOnly: item.manualOnly || selector === "redacted" || Object.keys(command.context.scopeOverrides).length > 0 });
+        }
+      }
+    }
+  });
+  return data;
+}
+
+/** Discover and extract only; no inventory calls, decision reads, or command execution. */
+export async function scanEvidence({ agentDir, sessionsRoot, detectors = [npmEvidenceDetector], onDiagnostic, read = readSession }: EvidenceScanOptions = {}): Promise<EvidenceScan> {
+  const active = new Map<string, EvidenceDetector>();
+  for (const detector of [...detectors].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {
+    if (!/^[a-z][a-z0-9-]{0,31}$/.test(detector.id) || !Number.isSafeInteger(detector.version) || detector.version < 1 || active.has(detector.id)) {
+      throw new Error("Invalid evidence detector registration");
+    }
+    active.set(detector.id, detector);
+  }
+  const registry = digest(JSON.stringify([...active.values()].map(({ id, version }) => [id, version])));
+  const agent = resolve(agentDir ?? (await import("@earendil-works/pi-coding-agent")).getAgentDir());
+  const cache = await prepareCache(agent);
+  const evidence: CachedEvidence[] = [];
+  let sessions = 0;
+  let cacheHits = 0;
+  let sessionReads = 0;
+  let unstableSessions = 0;
+
+  function withReferences(file: SessionFile, stamp: Stamp, entries: Datum[]): CachedEvidence[] {
+    const project = dirname(file.path) === file.root ? undefined : basename(dirname(file.path));
+    return entries.map(({ callIndex, ...entry }) => ({ ...entry, project, reference: { file, stamp, callIndex } }));
+  }
+
+  async function scanFile(file: SessionFile): Promise<CachedEvidence[]> {
+    const stamp = await getStamp(file);
+    if (!stamp) {
+      unstableSessions++;
+      return [];
+    }
+    // The hashed filename binds the snapshot to the path without copying it into the cache.
+    const path = cache && join(cache, `${digest(file.path)}.json`);
+    const cached = path ? await load(path, stamp, registry, active) : undefined;
+    if (cached && equalStamp(await getStamp(file), stamp)) {
+      cacheHits++;
+      return withReferences(file, stamp, cached);
+    }
+    sessionReads++;
+    let complete = true;
+    const calls = await read(file, (diagnostic) => {
+      if (diagnostic.code !== "unknown-entry") complete = false;
+      onDiagnostic?.(diagnostic);
+    });
+    if (!equalStamp(await getStamp(file), stamp)) {
+      unstableSessions++;
+      return [];
+    }
+    const entries = extract(calls, active);
+    if (path && complete) await save(path, stamp, registry, entries);
+    if (!complete) unstableSessions++;
+    return withReferences(file, stamp, entries);
+  }
+
+  const jobs: Promise<CachedEvidence[]>[] = [];
+  async function flush() {
+    for (const entries of await Promise.all(jobs.splice(0))) {
+      for (const item of entries) evidence.push(item);
+    }
+  }
+  for await (const file of discoverSessions({ root: sessionsRoot ?? join(agent, "sessions"), onDiagnostic })) {
+    sessions++;
+    jobs.push(scanFile(file));
+    if (jobs.length === concurrency) await flush();
+  }
+  await flush();
+  return { evidence, sessions, cacheHits, sessionReads, unstableSessions };
+}
+
+/** Resolve one provenance reference on demand. Re-detect the item before trusting its cached attribution. */
+export async function readEvidenceCall(reference: EvidenceReference): Promise<ShellCall | undefined> {
+  if (!Number.isSafeInteger(reference.callIndex) || reference.callIndex < 0
+    || !equalStamp(await getStamp(reference.file), reference.stamp)) return undefined;
+  const calls = await readSession(reference.file);
+  return equalStamp(await getStamp(reference.file), reference.stamp) ? calls[reference.callIndex] : undefined;
+}
