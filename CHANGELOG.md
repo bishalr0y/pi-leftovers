@@ -1,0 +1,9 @@
+# Changelog
+
+## [0.1.0] - 2026-12-13
+
+### Added
+
+- `/leftovers list`, `/leftovers`, `/leftovers all` and `/leftovers kept`: scan historical Pi sessions for global host installs, list them with a time-based confidence rating, and remove one item at a time from the TUI after an explicit **Remove**.
+- Managers: npm, pip, pipx, uv tool, uv pip `--system`, cargo, Homebrew, apt (inspect + copy-only `sudo apt remove`), Docker local images, Go binaries, Playwright revisions, and curl/wget shell installers (report-only).
+- Evidence cache and decision state under the Pi agent directory; no network, no model calls, no session writes, no bulk remove, no sudo executed by the tool.

@@ -4,6 +4,9 @@
 
 # pi-leftovers
 
+[![CI](https://github.com/bishalr0y/pi-leftovers/actions/workflows/package-checks.yml/badge.svg)](https://github.com/bishalr0y/pi-leftovers/actions/workflows/package-checks.yml)
+[![npm](https://img.shields.io/npm/v/pi-leftovers.svg)](https://www.npmjs.com/package/pi-leftovers)
+
 **Scan historical Pi sessions. Review leftover host installs. Remove one at a time.**
 
 pi-leftovers is a Pi extension for the *host*: packages, binaries, and images a coding agent installed on your machine. It reads **saved Pi sessions**, lists what it can still see, rates each row honestly, and will remove an item only after you pick **Remove** in the TUI — one at a time, never in bulk.
@@ -130,8 +133,11 @@ npm run bench        # offline warm-scan benchmark (see docs/acceptance.md)
 npm pack --dry-run   # inspect package contents without publishing
 ```
 
-npm publishes from GitHub Actions when you publish a GitHub Release tagged
-`v<version>` (see [docs/release.md](docs/release.md)). Do not `npm publish` from a laptop.
+To publish: bump `package.json` `version`, add a `## [x.y.z]` section to
+`CHANGELOG.md`, then `git tag -a vX.Y.Z -m vX.Y.Z && git push origin main vX.Y.Z`.
+The **Publish** workflow publishes to npm (OIDC trusted publishing) and opens the
+GitHub release from that changelog section. See [docs/release.md](docs/release.md).
+Do not `npm publish` from a laptop.
 
 The isolated cleanup-loop integration test uses the real npm next to the running Node, local fixture tarballs, and temporary HOME, Pi agent directory and npm prefixes. It blocks socket and DNS use and runs npm with offline, script-disabled flags. It is skipped if npm is not next to Node, unless required:
 
