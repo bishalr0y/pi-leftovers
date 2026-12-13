@@ -124,6 +124,6 @@ test("a manual-only adapter is listed and reviewed with guidance but never offer
   assert.ok(!prompts[0].options.includes("Remove"));
   assert.match(prompts[0].title, /fakepm tool-a@1\.0\.0/);
   assert.match(prompts[0].title, /Source \(redacted excerpt\): fakepm add tool-a/);
-  assert.match(prompts[0].title, /Manual review only/);
+  assert.match(prompts[0].title, /Manual command \(copy only after review\): fakepm remove tool-a/);
   assert.match(notes.at(-1)!, /0 removed, 0 kept, 1 skipped/);
 });

@@ -1,5 +1,5 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
-import type { InstallEvidence, InstallFingerprint, InstallIdentity } from "./contracts.ts";
+import { planRemoval, sameIdentity, type InstallEvidence, type InstallFingerprint, type InstallIdentity } from "./contracts.ts";
 import { projectEvidenceSelector, readEvidenceCall } from "./evidence-cache.ts";
 import { candidateHeader, displayText, type LeftoversList } from "./list.ts";
 import { managerAdapters } from "./managers/index.ts";
@@ -82,6 +82,13 @@ export async function reviewLeftovers(report: LeftoversList, ui: ReviewUI, {
       } catch { /* A failed preparation is guidance only. */ }
     }
     const action = proposal && argvDisplay(proposal);
+    const verifiedManual = raw && adapter && candidate.inspection?.status === "installed" && raw.identity
+      && raw.manager === adapter.id && raw.identity.manager === adapter.id
+      && raw.identity.normalizedName === raw.normalizedName && sameIdentity(raw.identity, candidate.inspection.fingerprint)
+      ? adapter.plan(raw, candidate.inspection) : undefined;
+    const manualPlan = verifiedManual?.kind === "manual" ? verifiedManual
+      : raw && adapter && candidate.inspection?.status === "installed" ? planRemoval(adapter, raw, candidate.inspection) : undefined;
+    const manualCommand = manualPlan?.kind === "manual" ? manualPlan.displayCommand : undefined;
     const choices = [skip];
     if (raw?.identity) choices.push(keep);
     if (action) choices.push(remove);
@@ -93,7 +100,8 @@ export async function reviewLeftovers(report: LeftoversList, ui: ReviewUI, {
       raw && adapter ? `Source (redacted excerpt): ${displayText(adapter.describeSource(raw, candidate.evidence.source.selector))}` : "Source: unavailable or changed",
       displayText(candidate.reason),
       ...candidate.removal.reasons.filter((reason) => reason !== candidate.reason).map(displayText),
-      action ? `Exact action (argv, no shell): ${action}` : guidance,
+      action ? `Exact action (argv, no shell): ${action}`
+        : manualCommand ? `Manual command (copy only after review): ${displayText(manualCommand)}` : guidance,
     ];
     const choice = await ui.select(details.join("\n"), choices, { signal, blockedKind: action ? "permission" : "question" });
     if (signal?.aborted || choice === undefined || choice === stop) { stopped = true; break; }
