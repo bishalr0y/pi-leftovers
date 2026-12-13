@@ -64,8 +64,8 @@ test("streams all branches and correlates interleaved bash calls without changin
   });
   assert.equal(calls[2].result.exitCode, 0);
   assert.equal(calls[3].timestamp, callTime + 5);
-  assert.deepEqual(diagnostics.map(({ code }) => code), ["conflicting-call", "unknown-entry", "malformed", "malformed", "malformed"]);
-  assert.ok(diagnostics.every(({ line }) => typeof line === "number" && line > 1));
+  assert.deepEqual(diagnostics.map(({ code }) => code), ["conflicting-call", "unknown-entry", "malformed", "malformed", "malformed", "incomplete"]);
+  assert.ok(diagnostics.slice(0, -1).every(({ line }) => typeof line === "number" && line > 1));
   assert.equal((await stat(path)).mtimeMs, mtimeMs);
   assert.deepEqual(await readFile(path), before);
 });

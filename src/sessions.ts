@@ -6,7 +6,7 @@ import type { ShellCall } from "./contracts.ts";
 export interface SessionDiagnostic {
   readonly path: string;
   readonly line?: number;
-  readonly code: "unreadable" | "unsafe-path" | "invalid-header" | "malformed" | "unknown-entry" | "conflicting-call";
+  readonly code: "unreadable" | "unsafe-path" | "invalid-header" | "malformed" | "unknown-entry" | "conflicting-call" | "incomplete";
 }
 
 type Report = (diagnostic: SessionDiagnostic) => void;
@@ -206,13 +206,22 @@ async function parseSession(file: SessionFile, input: AsyncIterable<string>, rep
     }
   }
 
-  if (!header) return [];
+  if (!header) {
+    note("invalid-header");
+    return [];
+  }
+  let incomplete = false;
   const successful: ShellCall[] = [];
   for (const call of calls.values()) {
     const result = results.get(call.callId);
-    if (!result || result.isError || (result.exitCode !== null && result.exitCode !== 0) || conflicts.has(call.callId)) continue;
+    if (!result) {
+      incomplete = true;
+      continue;
+    }
+    if (result.isError || (result.exitCode !== null && result.exitCode !== 0) || conflicts.has(call.callId)) continue;
     successful.push({ ...call, sessionId: header.id, cwd: header.cwd, sessionPath: file.path, result });
   }
+  if (incomplete) report({ path: file.path, code: "incomplete" });
   return successful;
 }
 
