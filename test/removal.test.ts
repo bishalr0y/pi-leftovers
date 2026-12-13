@@ -9,7 +9,7 @@ import { npmEvidenceDetector } from "../src/managers/npm.ts";
 import { createNpmManager } from "../src/npm-inventory.ts";
 import { npmProbeDefinitions } from "../src/npm-probes.ts";
 import { createInventoryProbe } from "../src/probes.ts";
-import { createNpmRemovalExecutor, createRemovalExecutor, type RemovalProposal, type RemovalReview } from "../src/removal.ts";
+import { createNpmRemovalExecutor, createRemovalExecutor, type RemovalExecutor, type RemovalProposal, type RemovalReview } from "../src/removal.ts";
 import { parseShellCall } from "../src/split.ts";
 import { createDecisionStore, decisionSessionReference, type DecisionRead, type VerifiedRemoval } from "../src/state.ts";
 
@@ -74,7 +74,7 @@ function row(overrides: Partial<RemovalReview> = {}): RemovalReview {
   return { mode: "tui", evidence: evidence(), inspection: installed, ...overrides };
 }
 
-async function ready(executor: ReturnType<typeof createRemovalExecutor>, review = row()) {
+async function ready(executor: RemovalExecutor, review = row()) {
   const decision = await executor.prepare(review);
   assert.equal(decision.status, "ready");
   return decision.proposal;
@@ -105,7 +105,7 @@ test("requires an explicit local TUI Remove decision bound to one immutable prop
   }
 });
 
-test("unsafe evidence, non-argv actions, malformed arguments and untrusted paths do not reach invocation", async () => {
+test("unsafe evidence, unapproved actions, malformed arguments and untrusted paths do not reach invocation", async () => {
   for (const review of [
     row({ inspection: unknown }), row({ inspection: absent }), row({ evidence: { ...evidence(), identity: null } }),
     row({ evidence: { ...evidence(), uncertainty: ["execution"] } }), row({ evidence: { ...evidence(), manualOnly: true } }),

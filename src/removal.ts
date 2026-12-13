@@ -1,9 +1,12 @@
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { reconcile } from "./confidence.ts";
 import {
-  planRemoval, sameFingerprint, sameIdentity, type InstalledInspection, type InstallEvidence, type InstallFingerprint,
-  type Inspection, type Manager, type ProbeResult, type ReadOnlyProbe, type RemovalPlan, type ShellCall,
+  planRemoval, sameFingerprint, sameIdentity, type FilesystemRemovalPlan, type InstalledInspection, type InstallEvidence,
+  type InstallFingerprint, type Inspection, type Manager, type ProbeResult, type ReadOnlyProbe, type RemovalPlan, type ShellCall,
 } from "./contracts.ts";
+import {
+  removeVerifiedFilesystemTarget, sameFilesystemPlan, validFilesystemPlanShape, type FilesystemRemovalResult,
+} from "./filesystem-removal.ts";
 import { readEvidenceCall, type EvidenceReference } from "./evidence-cache.ts";
 import { createNpmManager } from "./npm-inventory.ts";
 import { isNpmLocalPath, npmOfflineFlags, npmProbeDefinitions } from "./npm-probes.ts";
@@ -13,13 +16,16 @@ import { decisionSessionReference, keptIdentities, type DecisionStore } from "./
 
 type Mode = "tui" | "rpc" | "print" | "json";
 type ArgvPlan = Extract<RemovalPlan, { kind: "argv" }>;
+export type ApprovedPlan = ArgvPlan | FilesystemRemovalPlan;
 type Target = Pick<InstallFingerprint, "scope" | "executable">;
 type State = Pick<DecisionStore, "read" | "recordVerifiedRemoval">;
 
-export interface RemovalProposal {
+export interface RemovalProposal<Plan extends ApprovedPlan = ArgvPlan> {
   readonly fingerprint: InstallFingerprint;
-  readonly plan: ArgvPlan;
+  readonly plan: Plan;
 }
+
+type ArgvProposal = RemovalProposal<ArgvPlan>;
 
 export interface RemovalReview {
   readonly mode: Mode;
@@ -29,15 +35,26 @@ export interface RemovalReview {
   readonly reference?: EvidenceReference;
 }
 
-export type RemovalPreparation = { readonly status: "ready"; readonly proposal: RemovalProposal }
+export type RemovalPreparation<Plan extends ApprovedPlan = ArgvPlan> = { readonly status: "ready"; readonly proposal: RemovalProposal<Plan> }
   | { readonly status: "blocked"; readonly reason: string };
 export type RemovalOutcome =
   | { readonly status: "blocked" | "failed" | "unverified"; readonly reason: string }
   | { readonly status: "removed"; readonly historyRecorded: boolean; readonly warning?: string };
 
-type Invoke = (proposal: RemovalProposal, signal?: AbortSignal) => Promise<ProbeResult>;
-/** Manager-specific allowlist for the exact reviewed argv; `approved` maps each approved scope to its pinned executable. */
-export type PlanValidator = (plan: RemovalPlan, fingerprint: InstallFingerprint, approved: ReadonlyMap<string, string>) => plan is ArgvPlan;
+export interface RemovalExecutor<Plan extends ApprovedPlan = ArgvPlan> {
+  prepare(review: RemovalReview): Promise<RemovalPreparation<Plan>>;
+  execute(options: {
+    readonly mode: Mode;
+    readonly proposal: RemovalProposal<Plan>;
+    readonly choice: "remove" | "keep" | "skip" | "stop" | undefined;
+    readonly signal?: AbortSignal;
+  }): Promise<RemovalOutcome>;
+}
+
+type Invoke = (proposal: ArgvProposal, signal?: AbortSignal) => Promise<ProbeResult>;
+/** Manager-specific allowlist for the exact reviewed action; `approved` maps each scope to its pinned inventory executable. */
+export type PlanValidator<Plan extends ApprovedPlan = ArgvPlan> =
+  (plan: RemovalPlan, fingerprint: InstallFingerprint, approved: ReadonlyMap<string, string>) => plan is Plan;
 
 export const validateNpmPlan: PlanValidator = (plan, fingerprint, approved): plan is ArgvPlan => {
   const { scope, normalizedName, executable, location, executableStamp, instanceId } = fingerprint;
@@ -47,6 +64,19 @@ export const validateNpmPlan: PlanValidator = (plan, fingerprint, approved): pla
     && plan.kind === "argv" && plan.executable === executable
     && exactArgv(plan.args, [...npmOfflineFlags, `--prefix=${scope}`, "uninstall", "--", normalizedName]);
 };
+
+/** Shared allowlist for the only manager-owned path shapes supported by the central executor. */
+export const validateFilesystemPlan: PlanValidator<FilesystemRemovalPlan> = (plan, fingerprint, approved): plan is FilesystemRemovalPlan => {
+  if (plan.kind !== "file" || !validFilesystemPlanShape(plan) || approved.get(fingerprint.scope) !== fingerprint.executable
+    || fingerprint.scope !== plan.root || fingerprint.filesystem === undefined) return false;
+  const expected: FilesystemRemovalPlan = { kind: "file", ...fingerprint.filesystem };
+  if (!sameFilesystemPlan(plan, expected) || plan.targets.length !== 1) return false;
+  const [target] = plan.targets;
+  return fingerprint.location === join(plan.root, target.relativePath) && dirname(fingerprint.location) === plan.root
+    && ((fingerprint.manager === "go" && target.kind === "file")
+      || (fingerprint.manager === "playwright" && target.kind === "directory"));
+};
+
 type Pending = { readonly evidence: InstallEvidence; readonly before: InstalledInspection; readonly all: boolean; readonly reference?: EvidenceReference };
 
 function exactArgv(a: readonly string[], b: readonly string[]): boolean {
@@ -61,26 +91,26 @@ function matchesSource(a: ShellCall, b: ShellCall): boolean {
 const blocked = (reason: string) => ({ status: "blocked" as const, reason });
 
 /** Consent and validation boundary. Invoke and inventory dependencies are trusted application code, never transcript data. */
-export function createRemovalExecutor({ targets, state, probe, invoke, manager = createNpmManager(), validate = validateNpmPlan, now }: {
+export function createRemovalExecutor<Plan extends ApprovedPlan = ArgvPlan>({ targets, state, probe, invoke, manager = createNpmManager(), validate = validateNpmPlan as PlanValidator<Plan>, now }: {
   readonly targets: readonly Target[];
   readonly state: State;
   readonly probe: ReadOnlyProbe;
   readonly invoke: Invoke;
   readonly manager?: Pick<Manager, "id" | "plan" | "revalidate">;
-  readonly validate?: PlanValidator;
+  readonly validate?: PlanValidator<Plan>;
   readonly now?: () => number;
-}) {
+}): RemovalExecutor<Plan> {
   const approved = new Map<string, string>();
   for (const { scope, executable } of targets) {
     if (!isNpmLocalPath(scope) || !isNpmLocalPath(executable) || approved.has(scope)) throw new Error("Invalid or ambiguous removal scope");
     approved.set(scope, executable);
   }
-  const pending = new WeakMap<RemovalProposal, Pending>();
+  const pending = new WeakMap<RemovalProposal<Plan>, Pending>();
   let running = false;
-  const validatePlan = (plan: RemovalPlan, fingerprint: InstallFingerprint): plan is ArgvPlan =>
+  const validatePlan = (plan: RemovalPlan, fingerprint: InstallFingerprint): plan is Plan =>
     fingerprint.manager === manager.id && validate(plan, fingerprint, approved);
 
-  async function evaluate(evidence: InstallEvidence, inspection: InstalledInspection, all: boolean): Promise<ArgvPlan | undefined> {
+  async function evaluate(evidence: InstallEvidence, inspection: InstalledInspection, all: boolean): Promise<Plan | undefined> {
     const decisions = await state.read();
     if (decisions.status !== "ok" || !decisions.canReviewDestructively) return undefined;
     const [item] = reconcile({ evidence: [evidence], inspections: [inspection], kept: keptIdentities(decisions.state), all, now });
@@ -90,7 +120,7 @@ export function createRemovalExecutor({ targets, state, probe, invoke, manager =
   }
 
   return {
-    async prepare({ mode, inspection, evidence, all = false, reference }: RemovalReview): Promise<RemovalPreparation> {
+    async prepare({ mode, inspection, evidence, all = false, reference }: RemovalReview): Promise<RemovalPreparation<Plan>> {
       if (mode !== "tui" || inspection.status !== "installed" || inspection.fingerprint.manager !== manager.id) return blocked("This item cannot be removed in the current mode or inventory state.");
       try {
         const original = structuredClone(evidence);
@@ -98,10 +128,15 @@ export function createRemovalExecutor({ targets, state, probe, invoke, manager =
         const source = reference && structuredClone(reference);
         const plan = await evaluate(original, before, all);
         if (!plan) return blocked("Removal eligibility or an approved plan could not be verified.");
-        const proposal = Object.freeze({
-          fingerprint: Object.freeze({ ...before.fingerprint }),
-          plan: Object.freeze({ kind: "argv" as const, executable: plan.executable, args: Object.freeze([...plan.args]) }),
-        });
+        const frozenPlan = (plan.kind === "argv"
+          ? Object.freeze({ kind: "argv" as const, executable: plan.executable, args: Object.freeze([...plan.args]) })
+          : Object.freeze({
+              kind: "file" as const, root: plan.root, rootIdentity: Object.freeze({ ...plan.rootIdentity }),
+              targets: Object.freeze(plan.targets.map((target) => Object.freeze({
+                relativePath: target.relativePath, kind: target.kind, identity: Object.freeze({ ...target.identity }),
+              }))),
+            })) as Plan;
+        const proposal: RemovalProposal<Plan> = Object.freeze({ fingerprint: Object.freeze(structuredClone(before.fingerprint)), plan: frozenPlan });
         pending.set(proposal, { evidence: original, before, all, reference: source });
         return { status: "ready", proposal };
       } catch {
@@ -110,7 +145,7 @@ export function createRemovalExecutor({ targets, state, probe, invoke, manager =
     },
     async execute({ mode, proposal, choice, signal }: {
       readonly mode: Mode;
-      readonly proposal: RemovalProposal;
+      readonly proposal: RemovalProposal<Plan>;
       readonly choice: "remove" | "keep" | "skip" | "stop" | undefined;
       readonly signal?: AbortSignal;
     }): Promise<RemovalOutcome> {
@@ -133,16 +168,25 @@ export function createRemovalExecutor({ targets, state, probe, invoke, manager =
         if (current.status !== "installed" || !sameFingerprint(before.fingerprint, current.fingerprint)
           || current.installedAt !== before.installedAt) return blocked("The current installation changed or could not be verified.");
         const plan = await evaluate(evidence, current, all);
-        if (!plan || plan.executable !== proposal.plan.executable || !exactArgv(plan.args, proposal.plan.args)) {
-          return blocked("Removal eligibility or the exact reviewed arguments changed.");
-        }
+        const unchanged = plan && plan.kind === proposal.plan.kind && (plan.kind === "argv" && proposal.plan.kind === "argv"
+          ? plan.executable === proposal.plan.executable && exactArgv(plan.args, proposal.plan.args)
+          : plan.kind === "file" && proposal.plan.kind === "file" && sameFilesystemPlan(plan, proposal.plan));
+        if (!unchanged) return blocked("Removal eligibility or the exact reviewed action changed.");
         signal?.throwIfAborted();
         invoked = true;
-        const result = await invoke(proposal, signal);
+        const result: ProbeResult | FilesystemRemovalResult = proposal.plan.kind === "file"
+          ? await removeVerifiedFilesystemTarget(proposal.plan, signal)
+          : await invoke(proposal as ArgvProposal, signal);
         if (result.status !== "ok") return { status: "failed", reason: `${manager.id} removal did not finish successfully (${result.reason}).` };
         succeeded = true;
-        if (result.executable !== proposal.plan.executable || result.executableStamp !== proposal.fingerprint.executableStamp) {
-          return { status: "unverified", reason: "The invocation did not confirm the reviewed executable." };
+        if (proposal.plan.kind === "argv") {
+          if (!("executable" in result) || result.executable !== proposal.plan.executable
+            || result.executableStamp !== proposal.fingerprint.executableStamp) {
+            return { status: "unverified", reason: "The invocation did not confirm the reviewed executable." };
+          }
+        } else if (!("identity" in result) || result.identity.device !== proposal.plan.targets[0]?.identity.device
+          || result.identity.inode !== proposal.plan.targets[0]?.identity.inode) {
+          return { status: "unverified", reason: "The filesystem removal did not confirm the reviewed target." };
         }
         signal?.throwIfAborted();
         const after = await manager.revalidate(before.fingerprint, probe, signal);

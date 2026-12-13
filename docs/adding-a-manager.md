@@ -48,9 +48,12 @@ everyone. No manual cache migration is needed.
   constant number of probes per scope, and reports `unknown` (never `absent`)
   when inventory fails or is incomplete.
 - `revalidate()` probes fresh state on every call.
-- `plan()` builds argv only from the verified fingerprint, never from
-  transcript text. Report-only managers (apt, curl | sh) return `manual`
-  plans and omit `createExecutor`, so review offers guidance but no Remove.
+- `plan()` builds actions only from the verified fingerprint, never from
+  transcript text. Filesystem plans are restricted to the Go and Playwright
+  shapes in [filesystem-removal.md](filesystem-removal.md); all other adapters
+  use exact argv or remain manual. Report-only managers (apt, curl | sh)
+  return `manual` plans and omit `createExecutor`, so review offers guidance
+  but no Remove.
 - `describeSource()` returns a redacted excerpt of the recognized operation,
   not the original command.
 

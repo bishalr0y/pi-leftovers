@@ -214,6 +214,8 @@ exit 5
   const prepared = await executor.prepare({ mode: "tui", evidence: item, inspection });
   assert.equal(prepared.status, "ready");
   if (prepared.status !== "ready") return;
+  assert.equal(prepared.proposal.plan.kind, "argv");
+  if (prepared.proposal.plan.kind !== "argv") return;
   assert.deepEqual(prepared.proposal.plan.args, dockerRmArgs("fx-a:1.0.0"));
   assert.deepEqual(await executor.execute({ mode: "tui", choice: "remove", proposal: prepared.proposal }),
     { status: "removed", historyRecorded: true });

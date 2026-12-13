@@ -4,7 +4,7 @@ import { projectEvidenceSelector, readEvidenceCall } from "./evidence-cache.ts";
 import { candidateHeader, displayText, type LeftoversList } from "./list.ts";
 import { managerAdapters } from "./managers/index.ts";
 import type { ManagerAdapter, ReviewExecutor } from "./managers/types.ts";
-import type { RemovalProposal } from "./removal.ts";
+import type { ApprovedPlan, RemovalProposal } from "./removal.ts";
 import { parseShellCall } from "./split.ts";
 import { decisionSessionReference, keptIdentities, type DecisionRead, type DecisionStore } from "./state.ts";
 
@@ -39,7 +39,13 @@ function resolveEvidence(item: Candidate, call: Awaited<ReturnType<typeof readEv
   return matching.length === 1 ? { ...matching[0], identity: item.identity } : undefined;
 }
 
-function argvDisplay({ plan }: RemovalProposal): string | undefined {
+function actionDisplay({ plan }: RemovalProposal<ApprovedPlan>): string | undefined {
+  if (plan.kind === "file") {
+    const [target] = plan.targets;
+    if (!target) return undefined;
+    const path = `${plan.root}/${target.relativePath}`;
+    return /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(path) ? undefined : `verified ${target.kind}: ${path}`;
+  }
   const fields = [plan.executable, ...plan.args];
   if (fields.some((arg) => /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(arg))) return undefined;
   return fields.map((arg) => /^[A-Za-z0-9_./@=+-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`).join(" ");
@@ -73,7 +79,7 @@ export async function reviewLeftovers(report: LeftoversList, ui: ReviewUI, {
     catch { /* Unavailable source never authorizes removal. */ }
     if (signal?.aborted) { stopped = true; break; }
     let executor: ReviewExecutor | undefined;
-    let proposal: RemovalProposal | undefined;
+    let proposal: RemovalProposal<ApprovedPlan> | undefined;
     if (raw && candidate.removal.eligible && candidate.inspection?.status === "installed") {
       try {
         executor = await makeExecutor(candidate.inspection.fingerprint);
@@ -81,7 +87,7 @@ export async function reviewLeftovers(report: LeftoversList, ui: ReviewUI, {
         if (prepared?.status === "ready") proposal = prepared.proposal;
       } catch { /* A failed preparation is guidance only. */ }
     }
-    const action = proposal && argvDisplay(proposal);
+    const action = proposal && actionDisplay(proposal);
     const verifiedManual = raw && adapter && candidate.inspection?.status === "installed" && raw.identity
       && raw.manager === adapter.id && raw.identity.manager === adapter.id
       && raw.identity.normalizedName === raw.normalizedName && sameIdentity(raw.identity, candidate.inspection.fingerprint)
@@ -100,7 +106,7 @@ export async function reviewLeftovers(report: LeftoversList, ui: ReviewUI, {
       raw && adapter ? `Source (redacted excerpt): ${displayText(adapter.describeSource(raw, candidate.evidence.source.selector))}` : "Source: unavailable or changed",
       displayText(candidate.reason),
       ...candidate.removal.reasons.filter((reason) => reason !== candidate.reason).map(displayText),
-      action ? `Exact action (argv, no shell): ${action}`
+      action ? `Exact action (${proposal?.plan.kind === "file" ? "isolated filesystem target" : "argv, no shell"}): ${action}`
         : manualCommand ? `Manual command (copy only after review): ${displayText(manualCommand)}` : guidance,
     ];
     const choice = await ui.select(details.join("\n"), choices, { signal, blockedKind: action ? "permission" : "question" });

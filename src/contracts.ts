@@ -50,6 +50,33 @@ export interface InstallEvidence {
   readonly manualOnly: boolean;
 }
 
+export type FilesystemTargetKind = "file" | "directory";
+
+/** Exact local object identity captured with bigint stat fields encoded as decimal strings. */
+export interface FilesystemIdentity {
+  readonly kind: FilesystemTargetKind;
+  readonly device: string;
+  readonly inode: string;
+  readonly mode: number;
+  readonly uid: number;
+  readonly links: string;
+  readonly size: string;
+  readonly ctimeNs: string;
+}
+
+export interface FilesystemRemovalPlan {
+  readonly kind: "file";
+  /** Canonical, private, manager-dedicated root. Never the target itself. */
+  readonly root: string;
+  readonly rootIdentity: FilesystemIdentity;
+  readonly targets: readonly {
+    /** One literal direct child of root, never a glob or traversal. */
+    readonly relativePath: string;
+    readonly kind: FilesystemTargetKind;
+    readonly identity: FilesystemIdentity;
+  }[];
+}
+
 export interface InstallFingerprint extends InstallIdentity {
   readonly executable: string;
   readonly location: string;
@@ -60,6 +87,8 @@ export interface InstallFingerprint extends InstallIdentity {
   readonly instanceId?: string;
   /** An immutable manager-provided identifier if available (not a timestamp). */
   readonly immutableId?: string;
+  /** Present only for a manager-inspected Go binary or Playwright revision. */
+  readonly filesystem?: Omit<FilesystemRemovalPlan, "kind">;
 }
 
 export interface InstalledInspection {
@@ -75,16 +104,7 @@ export type Inspection = InstalledInspection
 
 export type RemovalPlan =
   | { readonly kind: "argv"; readonly executable: string; readonly args: readonly string[] }
-  | {
-      readonly kind: "file";
-      /** Adapter-owned root; the eventual executor must verify ownership and containment. */
-      readonly root: string;
-      readonly targets: readonly {
-        /** Literal path relative to root, never a glob. */
-        readonly relativePath: string;
-        readonly kind: "file" | "directory";
-      }[];
-    }
+  | FilesystemRemovalPlan
   | { readonly kind: "manual"; readonly reason: string; readonly displayCommand?: string };
 
 export interface ProbeRequest {
@@ -125,7 +145,8 @@ export function sameIdentity(a: InstallIdentity, b: InstallIdentity): boolean {
 export function sameFingerprint(a: InstallFingerprint, b: InstallFingerprint): boolean {
   return sameIdentity(a, b) && a.executable === b.executable && a.location === b.location
     && a.version === b.version && a.immutableId === b.immutableId
-    && a.instanceId === b.instanceId && a.executableStamp === b.executableStamp;
+    && a.instanceId === b.instanceId && a.executableStamp === b.executableStamp
+    && JSON.stringify(a.filesystem) === JSON.stringify(b.filesystem);
 }
 
 export function planRemoval(manager: Pick<Manager, "id" | "plan">, evidence: InstallEvidence, inspection: Inspection): RemovalPlan {
