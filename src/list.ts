@@ -1,19 +1,17 @@
-import { realpath } from "node:fs/promises";
-import { basename, dirname } from "node:path";
+import { basename } from "node:path";
 import { reconcile, type Confidence, type ReconcileEvidence, type ReconciledCandidate } from "./confidence.ts";
-import type { Inspection, InstallIdentity } from "./contracts.ts";
-import { npmEvidenceDetector, scanEvidence, type CachedEvidence, type EvidenceDetector, type EvidenceScanOptions } from "./evidence-cache.ts";
-import { createNpmManager } from "./npm-inventory.ts";
-import { npmProbeDefinitions } from "./npm-probes.ts";
+import type { Inspection, InstallIdentity, ReadOnlyProbe } from "./contracts.ts";
+import { displayText } from "./display.ts";
+import { scanEvidence, type CachedEvidence, type EvidenceScanOptions } from "./evidence-cache.ts";
+import { managerAdapters } from "./managers/index.ts";
+import { evidenceDetector, type ManagerAdapter } from "./managers/types.ts";
 import { createInventoryProbe, type TrustedCommandOptions } from "./probes.ts";
 
-export interface ListingManager {
-  readonly detector: EvidenceDetector;
-  inspectCurrent(names: readonly string[], signal?: AbortSignal): Promise<
-    { readonly status: "ok"; readonly scope: string; readonly inspections: readonly Inspection[] }
-    | { readonly status: "unknown"; readonly reason: string }
-  >;
-}
+export { displayText };
+
+/** Builds the read-only probe for one adapter. Tests inject fakes; production runs trusted local binaries. */
+export type ProbeFactory = (adapter: ManagerAdapter, runtime: TrustedCommandOptions) => ReadOnlyProbe;
+const defaultProbe: ProbeFactory = (adapter, runtime) => createInventoryProbe({ ...runtime, definitions: adapter.probeDefinitions() });
 
 type Attribution = ReconcileEvidence & { readonly source: CachedEvidence };
 
@@ -24,25 +22,6 @@ export interface LeftoversList {
   readonly unstableSessions: number;
   readonly unavailable: ReadonlyMap<string, string>;
 }
-
-export async function localNpmRuntime(): Promise<TrustedCommandOptions | undefined> {
-  // Trust only the installation of the Node runtime that actually launched Pi.
-  try {
-    const bin = dirname(await realpath(process.execPath));
-    if (basename(bin) === "bin") return { trustedRoots: [dirname(bin)], binDirectories: [bin] };
-  } catch { /* Unresolvable or unsupported Node installation. */ }
-  return undefined;
-}
-
-export const listingManagers: readonly ListingManager[] = [{
-  detector: npmEvidenceDetector,
-  async inspectCurrent(names, signal) {
-    const runtime = await localNpmRuntime();
-    if (!runtime) return { status: "unknown", reason: "Cannot resolve npm in the current Node installation." };
-    const runner = createInventoryProbe({ ...runtime, definitions: npmProbeDefinitions() });
-    return createNpmManager().inspectCurrent(names, runner, signal);
-  },
-}];
 
 function summarize(source: CachedEvidence, scope: string | undefined): Attribution {
   const { manager, normalizedName, selector, reference, sudo, uncertainty, manualOnly } = source;
@@ -61,13 +40,14 @@ function summarize(source: CachedEvidence, scope: string | undefined): Attributi
   };
 }
 
-export async function scanLeftovers({ registry = listingManagers, now, kept, all, ...options }: Omit<EvidenceScanOptions, "detectors"> & {
-  readonly registry?: readonly ListingManager[];
+export async function scanLeftovers({ registry = managerAdapters, createProbe = defaultProbe, now, kept, all, ...options }: Omit<EvidenceScanOptions, "detectors"> & {
+  readonly registry?: readonly ManagerAdapter[];
+  readonly createProbe?: ProbeFactory;
   readonly now?: () => number;
   readonly kept?: readonly InstallIdentity[];
   readonly all?: boolean;
 } = {}): Promise<LeftoversList> {
-  const scan = await scanEvidence({ ...options, detectors: registry.map(({ detector }) => detector) });
+  const scan = await scanEvidence({ ...options, detectors: registry.map(evidenceDetector) });
   const { signal } = options;
   const names = new Map<string, Set<string>>();
   for (const { manager, normalizedName } of scan.evidence) {
@@ -79,12 +59,19 @@ export async function scanLeftovers({ registry = listingManagers, now, kept, all
   const inventory: Inspection[] = [];
   const currentScopes = new Map<string, string>();
   const unavailable = new Map<string, string>();
-  for (const entry of registry) {
+  for (const adapter of registry) {
     signal?.throwIfAborted();
-    const id = entry.detector.id;
+    const id = adapter.id;
     const targets = names.get(id);
-    if (!targets?.size) continue;
-    const result = await entry.inspectCurrent([...targets], signal);
+    if (!targets?.size) continue; // never probe a manager that no evidence references
+    const runtime = await adapter.runtime();
+    if (!runtime) {
+      unavailable.set(id, `${id} is not available in a trusted location on this machine.`);
+      continue;
+    }
+    const base = createProbe(adapter, runtime);
+    const probe: ReadOnlyProbe = { run: (request, own) => base.run(request, own ?? signal) };
+    const result = await adapter.inspectCurrent([...targets], probe, signal);
     if (result.status === "ok") {
       currentScopes.set(id, result.scope);
       for (const item of result.inspections) inventory.push(item);
@@ -99,10 +86,6 @@ export async function scanLeftovers({ registry = listingManagers, now, kept, all
 
 const labels: Record<Confidence, string> = { high: "High", medium: "Medium", unknown: "Unknown", gone: "Gone", "probably-yours": "Probably yours" };
 const rowLimit = 100;
-
-export function displayText(value: string): string {
-  return value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").slice(0, 240);
-}
 
 export function candidateHeader({ evidence, inspection, identity, confidence }: LeftoversList["candidates"][number]): string {
   const version = inspection?.status === "installed" ? inspection.fingerprint.version : evidence.requestedVersion;

@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import type { InstallEvidence, InstalledInspection, Inspection, Manager, ProbeResult, RemovalPlan } from "../src/contracts.ts";
 import { readEvidenceCall, scanEvidence } from "../src/evidence-cache.ts";
+import { npmEvidenceDetector } from "../src/managers/npm.ts";
 import { createNpmManager } from "../src/npm-inventory.ts";
 import { npmProbeDefinitions } from "../src/npm-probes.ts";
 import { createInventoryProbe } from "../src/probes.ts";
@@ -244,7 +245,7 @@ test("production wiring pins a fake npm and rejects changed source before making
   const state = createDecisionStore({ agentDir });
   const executor = createNpmRemovalExecutor({ ...authority, targets: [observed.fingerprint], state });
   const review = async () => {
-    const [material] = (await scanEvidence({ agentDir, readOnly: true })).evidence;
+    const [material] = (await scanEvidence({ detectors: [npmEvidenceDetector], agentDir, readOnly: true })).evidence;
     const call = await readEvidenceCall(material.reference);
     assert.ok(call);
     const [raw] = parseShellCall(call).flatMap(manager.detect);

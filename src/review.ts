@@ -1,9 +1,10 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { InstallEvidence, InstallFingerprint, InstallIdentity } from "./contracts.ts";
 import { projectEvidenceSelector, readEvidenceCall } from "./evidence-cache.ts";
-import { candidateHeader, displayText, localNpmRuntime, type LeftoversList } from "./list.ts";
-import { detectNpm } from "./npm.ts";
-import { createNpmRemovalExecutor, type RemovalProposal } from "./removal.ts";
+import { candidateHeader, displayText, type LeftoversList } from "./list.ts";
+import { managerAdapters } from "./managers/index.ts";
+import type { ManagerAdapter, ReviewExecutor } from "./managers/types.ts";
+import type { RemovalProposal } from "./removal.ts";
 import { parseShellCall } from "./split.ts";
 import { decisionSessionReference, keptIdentities, type DecisionRead, type DecisionStore } from "./state.ts";
 
@@ -15,17 +16,18 @@ const done = "Done (no changes)";
 
 type Candidate = LeftoversList["candidates"][number];
 type ReviewUI = Pick<ExtensionCommandContext["ui"], "select" | "notify">;
-export type ReviewExecutor = Pick<ReturnType<typeof createNpmRemovalExecutor>, "prepare" | "execute">;
+export type { ReviewExecutor };
 export interface ReviewServices {
   readonly state: DecisionStore;
+  readonly registry?: readonly ManagerAdapter[];
   readonly read?: typeof readEvidenceCall;
   readonly makeExecutor?: (fingerprint: InstallFingerprint) => Promise<ReviewExecutor | undefined>;
 }
 
-function resolveEvidence(item: Candidate, call: Awaited<ReturnType<typeof readEvidenceCall>>): InstallEvidence | undefined {
+function resolveEvidence(item: Candidate, call: Awaited<ReturnType<typeof readEvidenceCall>>, adapter: ManagerAdapter | undefined): InstallEvidence | undefined {
   const source = item.evidence.source;
-  if (!call || call.timestamp !== source.timestamp || source.manager !== "npm") return undefined;
-  const matching = parseShellCall(call).flatMap(detectNpm).filter((evidence) => {
+  if (!adapter || !call || call.timestamp !== source.timestamp || source.manager !== adapter.id) return undefined;
+  const matching = parseShellCall(call).flatMap((command) => adapter.detect(command)).filter((evidence) => {
     const selector = projectEvidenceSelector(evidence.requestedVersion);
     const projected = typeof selector === "object" ? selector.exact : selector;
     const expected = typeof source.selector === "object" ? source.selector.exact : source.selector;
@@ -37,29 +39,17 @@ function resolveEvidence(item: Candidate, call: Awaited<ReturnType<typeof readEv
   return matching.length === 1 ? { ...matching[0], identity: item.identity } : undefined;
 }
 
-function sourceDisplay(item: Candidate, evidence: InstallEvidence): string {
-  const { selector } = item.evidence.source;
-  // Show only the recognized operation and the selected registry spec. Never
-  // echo original shell text, unrelated argv, assignments, or unscreened tags.
-  const spec = displayText(evidence.normalizedName) + (typeof selector === "object" ? `@${selector.exact}` : selector === "redacted" ? "@<selector redacted>" : "");
-  return `${evidence.command.context.sudo ? "sudo " : ""}npm install --global ${spec}`;
-}
-
 function argvDisplay({ plan }: RemovalProposal): string | undefined {
   const fields = [plan.executable, ...plan.args];
   if (fields.some((arg) => /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(arg))) return undefined;
   return fields.map((arg) => /^[A-Za-z0-9_./@=+-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`).join(" ");
 }
 
-async function npmExecutor(fingerprint: InstallFingerprint, state: DecisionStore): Promise<ReviewExecutor | undefined> {
-  const runtime = await localNpmRuntime();
-  if (runtime && fingerprint.manager === "npm") return createNpmRemovalExecutor({ ...runtime, targets: [fingerprint], state });
-  return undefined;
-}
-
 export async function reviewLeftovers(report: LeftoversList, ui: ReviewUI, {
-  state, read = readEvidenceCall, makeExecutor = (fingerprint) => npmExecutor(fingerprint, state),
+  state, registry = managerAdapters, read = readEvidenceCall,
+  makeExecutor = async (fingerprint) => registry.find(({ id }) => id === fingerprint.manager)?.createExecutor?.(fingerprint, state),
 }: ReviewServices, { all = false, signal }: { all?: boolean; signal?: AbortSignal } = {}): Promise<void> {
+  const adapterFor = (id: string) => registry.find((adapter) => adapter.id === id);
   const visible = report.candidates.filter((item) => item.visibility === "visible" && (all || item.confidence !== "probably-yours"));
   const keptCount = report.candidates.filter(({ visibility }) => visibility === "kept").length;
   const goneCount = report.candidates.filter(({ confidence }) => confidence === "gone").length;
@@ -78,7 +68,8 @@ export async function reviewLeftovers(report: LeftoversList, ui: ReviewUI, {
     if (signal?.aborted) { stopped = true; break; }
     let raw: InstallEvidence | undefined;
     const reference = candidate.evidence.source.reference;
-    try { raw = resolveEvidence(candidate, await read(reference, signal)); }
+    const adapter = adapterFor(candidate.evidence.manager);
+    try { raw = resolveEvidence(candidate, await read(reference, signal), adapter); }
     catch { /* Unavailable source never authorizes removal. */ }
     if (signal?.aborted) { stopped = true; break; }
     let executor: ReviewExecutor | undefined;
@@ -99,7 +90,7 @@ export async function reviewLeftovers(report: LeftoversList, ui: ReviewUI, {
       : "Manual review only; the source is unavailable, changed, or ambiguous. Re-scan before acting.";
     const details = [
       `Leftovers ${index + 1}/${visible.length}: ${candidateHeader(candidate)}`,
-      raw ? `Source (redacted excerpt): ${sourceDisplay(candidate, raw)}` : "Source: unavailable or changed",
+      raw && adapter ? `Source (redacted excerpt): ${displayText(adapter.describeSource(raw, candidate.evidence.source.selector))}` : "Source: unavailable or changed",
       displayText(candidate.reason),
       ...candidate.removal.reasons.filter((reason) => reason !== candidate.reason).map(displayText),
       action ? `Exact action (argv, no shell): ${action}` : guidance,

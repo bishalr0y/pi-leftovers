@@ -1,6 +1,7 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import type { InstallIdentity } from "./contracts.ts";
 import { formatLeftovers, scanLeftovers, type LeftoversList } from "./list.ts";
+import { managerAdapters } from "./managers/index.ts";
 import { formatKept, reviewKept, reviewLeftovers, type ReviewServices } from "./review.ts";
 import { createDecisionStore, keptIdentities } from "./state.ts";
 
@@ -13,7 +14,8 @@ type CommandOptions = Partial<ReviewServices> & {
 };
 
 export function registerLeftovers(pi: Pick<ExtensionAPI, "registerCommand">, {
-  list = scanLeftovers, stderr = (text) => { process.stderr.write(text); }, state = createDecisionStore(), read, makeExecutor,
+  registry = managerAdapters, list = (options) => scanLeftovers({ ...options, registry }),
+  stderr = (text) => { process.stderr.write(text); }, state = createDecisionStore(), read, makeExecutor,
 }: CommandOptions = {}): void {
   let running = false;
 
@@ -73,7 +75,7 @@ export function registerLeftovers(pi: Pick<ExtensionAPI, "registerCommand">, {
         // Native dialogs handle Escape during review. The scan timeout only
         // applies to extraction/inventory, not to time spent reading a dialog.
         if (ctx.mode === "tui" && command !== "list" && decisions.canReviewDestructively) {
-          await reviewLeftovers(report, ctx.ui, { state, read, makeExecutor }, { all, signal: parent });
+          await reviewLeftovers(report, ctx.ui, { state, registry, read, makeExecutor }, { all, signal: parent });
         } else show(ctx, formatLeftovers(report));
       } catch {
         if (scanning && signal.aborted) show(ctx, timeout.aborted ? "Leftovers scan timed out." : "Leftovers scan cancelled.", "warning");

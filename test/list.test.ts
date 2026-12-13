@@ -6,9 +6,9 @@ import { test, type TestContext } from "node:test";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { registerLeftovers } from "../src/command.ts";
 import type { ProbeRequest, ReadOnlyProbe } from "../src/contracts.ts";
-import { npmEvidenceDetector } from "../src/evidence-cache.ts";
-import { formatLeftovers, scanLeftovers, type LeftoversList, type ListingManager } from "../src/list.ts";
-import { createNpmManager } from "../src/npm-inventory.ts";
+import { npmAdapter } from "../src/managers/npm.ts";
+import type { ManagerAdapter } from "../src/managers/types.ts";
+import { formatLeftovers, scanLeftovers, type LeftoversList } from "../src/list.ts";
 import type { DecisionStore } from "../src/state.ts";
 
 const empty: LeftoversList = { candidates: [], sessions: 0, cacheHits: 0, unstableSessions: 0, unavailable: new Map() };
@@ -128,12 +128,14 @@ test("synthetic list twice uses cached evidence and fresh batched npm inventory,
       return { status: "ok", executable, stdout: JSON.stringify({ name: "lib", dependencies: { "@fixture/tool": { version: "1.2.3" } } }) };
     },
   };
-  const registry: ListingManager[] = [
-    { detector: npmEvidenceDetector, inspectCurrent: (names) => createNpmManager().inspectCurrent(names, probe) },
-    { detector: { ...npmEvidenceDetector, id: "other", detect: () => [] }, inspectCurrent: async () => assert.fail("irrelevant manager") },
+  const runtime = async () => ({ trustedRoots: ["/fixture"], binDirectories: ["/fixture/bin"] });
+  const registry: ManagerAdapter[] = [
+    { ...npmAdapter, runtime },
+    { ...npmAdapter, id: "other", detect: () => [], runtime: async () => assert.fail("irrelevant manager"), inspectCurrent: async () => assert.fail("irrelevant manager") },
   ];
-  const cold = await scanLeftovers({ agentDir, registry, now: () => timestamp });
-  const warm = await scanLeftovers({ agentDir, registry, now: () => timestamp, readOnly: true });
+  const createProbe = () => probe;
+  const cold = await scanLeftovers({ agentDir, registry, createProbe, now: () => timestamp });
+  const warm = await scanLeftovers({ agentDir, registry, createProbe, now: () => timestamp, readOnly: true });
   assert.deepEqual([cold.cacheHits, warm.cacheHits], [0, 1]);
   assert.deepEqual(calls.map(({ id }) => id), ["npm.root", "npm.list", "npm.root", "npm.list"]);
   assert.deepEqual(warm.candidates, cold.candidates);
@@ -149,10 +151,10 @@ test("synthetic list twice uses cached evidence and fresh batched npm inventory,
 
 test("non-TUI scans do not create cache or state; missing npm is reported as unknown", async (t) => {
   const { agentDir } = await fixture(t);
-  const registry: ListingManager[] = [{ detector: npmEvidenceDetector, inspectCurrent: async () => ({ status: "unknown", reason: "npm unavailable" }) }];
+  const registry: ManagerAdapter[] = [{ ...npmAdapter, runtime: async () => undefined }];
   const list = await scanLeftovers({ agentDir, registry, readOnly: true });
   assert.match(formatLeftovers(list), /2 unknown/);
-  assert.match(formatLeftovers(list), /npm inventory unavailable: npm unavailable/);
+  assert.match(formatLeftovers(list), /npm inventory unavailable: npm is not available in a trusted location/);
   await assert.rejects(stat(join(agentDir, "leftovers")), { code: "ENOENT" });
 });
 
@@ -161,7 +163,7 @@ test("abort reaches the extraction reader and stops before inventory", async (t)
   const controller = new AbortController();
   await assert.rejects(scanLeftovers({
     agentDir, readOnly: true, signal: controller.signal,
-    registry: [{ detector: npmEvidenceDetector, inspectCurrent: async () => assert.fail("inventory after abort") }],
+    registry: [{ ...npmAdapter, runtime: async () => assert.fail("runtime after abort"), inspectCurrent: async () => assert.fail("inventory after abort") }],
     async read(_file, _report, signal) {
       assert.equal(signal, controller.signal);
       controller.abort();
