@@ -5,8 +5,11 @@ import { displayText, type LeftoversList } from "./list.ts";
 import { managerAdapters } from "./managers/index.ts";
 import type { ManagerAdapter, ReviewExecutor } from "./managers/types.ts";
 import type { ApprovedPlan, RemovalProposal } from "./removal.ts";
+import { buildReviewCard, formatReviewPrompt, paintReviewCard, type ReviewTheme } from "./review-card.ts";
 import { parseShellCall } from "./split.ts";
 import { decisionSessionReference, keptIdentities, type DecisionRead, type DecisionStore } from "./state.ts";
+
+export { formatReviewPrompt } from "./review-card.ts";
 
 const skip = "Skip for now";
 const stop = "Stop";
@@ -15,7 +18,7 @@ const remove = "Remove";
 const done = "Done (no changes)";
 
 type Candidate = LeftoversList["candidates"][number];
-type ReviewUI = Pick<ExtensionCommandContext["ui"], "select" | "notify">;
+type ReviewUI = Pick<ExtensionCommandContext["ui"], "select" | "notify"> & Partial<Pick<ExtensionCommandContext["ui"], "custom">>;
 export type { ReviewExecutor };
 export interface ReviewServices {
   readonly state: DecisionStore;
@@ -39,69 +42,45 @@ function resolveEvidence(item: Candidate, call: Awaited<ReturnType<typeof readEv
   return matching.length === 1 ? { ...matching[0], identity: item.identity } : undefined;
 }
 
-function packageSpec(candidate: Candidate): string {
-  const version = candidate.inspection?.status === "installed" ? candidate.inspection.fingerprint.version : candidate.evidence.requestedVersion;
-  const name = displayText(candidate.evidence.normalizedName);
-  return version ? `${name}@${displayText(version)}` : `${name} (version unknown)`;
+function hasCustom(ui: ReviewUI): ui is ReviewUI & { custom: NonNullable<ExtensionCommandContext["ui"]["custom"]> } {
+  return "custom" in ui && typeof ui.custom === "function";
 }
 
-function when(timestamp: number): string {
-  const date = new Date(timestamp);
-  return Number.isFinite(date.getTime()) ? date.toISOString() : "date unknown";
-}
-
-/** Labeled TUI card: one fact per line so a wrapping select dialog stays readable. */
-export function formatReviewPrompt(
-  candidate: Candidate,
-  index: number,
-  total: number,
-  {
-    source, action, actionKind, manualCommand, sourceUnavailable = false,
-  }: {
-    readonly source?: string;
-    readonly action?: string;
-    readonly actionKind?: "file" | "argv";
-    readonly manualCommand?: string;
-    readonly sourceUnavailable?: boolean;
-  },
-): string {
-  const labels: Record<Candidate["confidence"], string> = {
-    high: "High — install time is close to the recorded command (not proof of ownership)",
-    medium: "Medium — install time is within a day of the recorded command (not proof of ownership)",
-    unknown: "Unknown — the current install could not be checked",
-    gone: "Gone — not installed now",
-    "probably-yours": "Probably yours — the timestamps do not line up; hidden unless you run /leftovers all",
-  };
-  const extra = candidate.removal.reasons.filter((reason) => reason !== candidate.reason).map(displayText);
-  const next = action
-    ? [
-      actionKind === "file" ? "If you choose Remove, this verified file will be deleted (no shell):" : "If you choose Remove, this exact command will run (no shell):",
-      `  ${action}`,
-    ]
-    : manualCommand
-      ? ["This tool will not run a removal. Copy only after you review:", `  ${displayText(manualCommand)}`]
-      : [sourceUnavailable
-        ? "Manual review only; the recorded command could not be re-read. Re-scan before acting."
-        : "Manual review only; verify the install in its current scope before acting."];
-  return [
-    `Leftovers ${index} of ${total} — ${displayText(candidate.evidence.manager)} ${packageSpec(candidate)}`,
-    "",
-    `Confidence: ${labels[candidate.confidence]}`,
-    `Installed at: ${displayText(candidate.identity?.scope ?? "scope unknown")}`,
-    `Found in: ${displayText(candidate.evidence.source.project ?? "project unknown")}`,
-    `When: ${when(candidate.evidence.source.timestamp)}`,
-    "",
-    "What the agent ran:",
-    sourceUnavailable || !source ? "  (unavailable or changed)" : `  ${source}`,
-    "",
-    "Why this rating:",
-    `  ${displayText(candidate.reason)}`,
-    ...extra.map((reason) => `  ${reason}`),
-    "",
-    ...next,
-    "",
-    "Skip leaves it. Keep hides it until you unkeep. Stop ends the review.",
-  ].join("\n");
+async function promptChoice(
+  ui: ReviewUI,
+  title: string,
+  choices: string[],
+  card: ReturnType<typeof buildReviewCard>,
+  { signal, blockedKind }: { signal?: AbortSignal; blockedKind: "permission" | "question" },
+): Promise<string | undefined> {
+  if (!hasCustom(ui)) return ui.select(title, choices, { signal, blockedKind });
+  return ui.custom<string | undefined>((tui, theme, keybindings, done) => {
+    let selected = 0;
+    let cachedWidth: number | undefined;
+    let cachedLines: string[] | undefined;
+    const invalidate = () => { cachedWidth = undefined; cachedLines = undefined; };
+    const onAbort = () => done(undefined);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    return {
+      render(width: number) {
+        if (cachedLines && cachedWidth === width) return cachedLines;
+        cachedWidth = width;
+        cachedLines = paintReviewCard(theme as ReviewTheme, card, choices, selected, width);
+        return cachedLines;
+      },
+      handleInput(data: string) {
+        if (keybindings.matches(data, "tui.select.up")) selected = (selected - 1 + choices.length) % choices.length;
+        else if (keybindings.matches(data, "tui.select.down")) selected = (selected + 1) % choices.length;
+        else if (keybindings.matches(data, "tui.select.confirm")) { done(choices[selected]); return; }
+        else if (keybindings.matches(data, "tui.select.cancel")) { done(undefined); return; }
+        else return;
+        invalidate();
+        tui.requestRender();
+      },
+      invalidate,
+      dispose() { signal?.removeEventListener("abort", onAbort); },
+    };
+  }, { blocked: { kind: blockedKind, message: card.heading } });
 }
 
 function actionDisplay({ plan }: RemovalProposal<ApprovedPlan>): string | undefined {
@@ -164,11 +143,14 @@ export async function reviewLeftovers(report: LeftoversList, ui: ReviewUI, {
     if (raw?.identity) choices.push(keep);
     if (action) choices.push(remove);
     choices.push(stop);
-    const choice = await ui.select(formatReviewPrompt(candidate, index + 1, visible.length, {
+    const card = buildReviewCard(candidate, index + 1, visible.length, {
       source: raw && adapter ? displayText(adapter.describeSource(raw, candidate.evidence.source.selector)) : undefined,
       action, actionKind: proposal?.plan.kind === "file" ? "file" : action ? "argv" : undefined,
       manualCommand, sourceUnavailable: !raw,
-    }), choices, { signal, blockedKind: action ? "permission" : "question" });
+    });
+    const choice = await promptChoice(ui, formatReviewPrompt(card), choices, card, {
+      signal, blockedKind: action ? "permission" : "question",
+    });
     if (signal?.aborted || choice === undefined || choice === stop) { stopped = true; break; }
     if (choice === keep && raw?.identity) {
       try {

@@ -45,20 +45,21 @@ High | npm cowsay@1.6.0 | /home/me/.npm-global | --home-me-app-- | 2025-01-03T00
   Observed mtime is within 30 minutes of the recorded command. Directory mtime is a weak signal, not proof of ownership.
 ```
 
-Sample review dialog:
+Sample review dialog (TUI uses your Pi theme: bold package name, colored confidence, highlighted Remove command):
 
 ```text
-Leftovers 1 of 2 — npm cowsay@1.6.0
+Leftovers 1 of 2
+npm cowsay@1.6.0
 
-Confidence: High — install time is close to the recorded command (not proof of ownership)
-Installed at: /home/me/.npm-global
-Found in: --home-me-app--
-When: 2025-01-03T00:00:00.000Z
+Confidence  High — install time is close to the recorded command (not proof of ownership)
+Installed   /home/me/.npm-global
+Found in    --home-me-app--
+When        2025-01-03T00:00:00.000Z
 
-What the agent ran:
+What the agent ran
   npm install --global cowsay@1.6.0
 
-Why this rating:
+Why this rating
   Observed mtime is within 30 minutes of the recorded command. Directory mtime is a weak signal, not proof of ownership.
 
 If you choose Remove, this exact command will run (no shell):
