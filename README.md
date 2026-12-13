@@ -130,6 +130,9 @@ npm run bench        # offline warm-scan benchmark (see docs/acceptance.md)
 npm pack --dry-run   # inspect package contents without publishing
 ```
 
+npm publishes from GitHub Actions when you publish a GitHub Release tagged
+`v<version>` (see [docs/release.md](docs/release.md)). Do not `npm publish` from a laptop.
+
 The isolated cleanup-loop integration test uses the real npm next to the running Node, local fixture tarballs, and temporary HOME, Pi agent directory and npm prefixes. It blocks socket and DNS use and runs npm with offline, script-disabled flags. It is skipped if npm is not next to Node, unless required:
 
 ```sh
