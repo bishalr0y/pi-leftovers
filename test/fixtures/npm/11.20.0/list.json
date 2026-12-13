@@ -1,0 +1,13 @@
+{
+  "name": "lib",
+  "dependencies": {
+    "@fixture/tool": {
+      "version": "1.2.3",
+      "overridden": false
+    },
+    "plain": {
+      "version": "2.0.0",
+      "overridden": false
+    }
+  }
+}
