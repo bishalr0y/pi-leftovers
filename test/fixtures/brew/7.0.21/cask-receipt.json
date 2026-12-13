@@ -1,0 +1,24 @@
+{
+  "homebrew_version": "7.0.21",
+  "loaded_from_api": true,
+  "loaded_from_internal_api": true,
+  "uninstall_flight_blocks": false,
+  "installed_on_request": true,
+  "time": 1700000000,
+  "runtime_dependencies": {},
+  "source": {
+    "spec": "stable",
+    "tap": "homebrew/cask"
+  },
+  "arch": "arm64",
+  "uninstall_artifacts": [
+    { "app": ["FxCask.app"] },
+    { "uninstall": [{ "quit": "dev.fixture.fx-cask" }] },
+    { "zap": [{ "trash": ["~/Library/Caches/fx-cask"] }] }
+  ],
+  "built_on": {
+    "os": "Macintosh",
+    "os_version": "macOS 15",
+    "cpu_family": "arm"
+  }
+}
