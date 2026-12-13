@@ -1,0 +1,42 @@
+name: Issue readiness
+
+on:
+  issues:
+    types: [opened, closed, reopened, labeled, unlabeled, edited]
+  schedule:
+    - cron: '23 */6 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Show proposed changes without editing labels
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: issue-readiness
+  cancel-in-progress: false
+
+jobs:
+  reconcile:
+    if: github.ref_type == 'branch' && github.ref_name == github.event.repository.default_branch
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '22.19.0'
+          package-manager-cache: false
+      - name: Reconcile issue labels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+        run: |
+          mode=--apply
+          if [ "$DRY_RUN" = true ]; then mode=--dry-run; fi
+          node scripts/sync-readiness.ts "$GITHUB_REPOSITORY" "$mode"
