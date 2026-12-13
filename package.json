@@ -1,0 +1,33 @@
+{
+  "name": "pi-leftovers",
+  "version": "0.0.1",
+  "description": "Review global installs found in historical Pi sessions",
+  "type": "module",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/bishalr0y/pi-leftovers.git"
+  },
+  "keywords": ["pi-package"],
+  "files": ["src/"],
+  "os": ["linux", "darwin"],
+  "engines": {
+    "node": ">=22.19.0"
+  },
+  "pi": {
+    "extensions": ["./src/index.ts"]
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "node --test",
+    "check": "npm run typecheck && npm test"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-coding-agent": "1.10.0",
+    "@types/node": "22.20.8",
+    "typescript": "5.9.3"
+  }
+}
