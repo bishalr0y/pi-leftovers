@@ -26,7 +26,11 @@ test("package manifest has the release shape and no lifecycle scripts", async ()
 // Needs the npm that ships next to Node; skipped under `npm exec --package=node@...`, which has none.
 test("npm pack contains only license, readme, manifest and src, and every relative import resolves", { skip: !existsSync(npm) && "npm is not next to this Node" }, async () => {
   const { stdout } = await run(npm, ["pack", "--dry-run", "--json", "--ignore-scripts"], { cwd: root, env: { PATH: dirname(process.execPath), HOME: process.env.HOME ?? "" } });
-  const [pack] = JSON.parse(stdout) as [{ files: { path: string }[] }];
+  const start = ["{", "["].map((ch) => stdout.indexOf(ch)).filter((i) => i >= 0).sort((a, b) => a - b)[0];
+  assert.equal(typeof start, "number");
+  const parsed = JSON.parse(stdout.slice(start)) as { files: { path: string }[] } | [{ files: { path: string }[] }];
+  const pack = Array.isArray(parsed) ? parsed[0] : parsed;
+  assert.ok(pack?.files);
   const paths = pack.files.map(({ path }) => path);
   assert.deepEqual(
     paths.filter((path) => !path.startsWith("src/") && !path.startsWith("assets/")).sort(),
