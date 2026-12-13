@@ -52,7 +52,7 @@ test("fake adapter batches distinct scopes and probes fresh state separately", a
   const other = { ...fingerprint, scope: "/fixture/prefix-b", location: "/fixture/prefix-b/@scope/thing", version: "2.0.0" };
   const missing = { ...fingerprint, normalizedName: "@other/thing" };
   const manager = fakeManager([fingerprint, other], evidence);
-  const { probe, calls } = fakeProbe({ status: "ok", stdout: "" }, { status: "unknown", reason: "timeout" });
+  const { probe, calls } = fakeProbe({ status: "ok", stdout: "", executable: fingerprint.executable }, { status: "unknown", reason: "timeout" });
   const [detected] = manager.detect(evidence.command);
   const results = await manager.inspect([fingerprint, other, missing], probe);
   assert.equal(detected.requestedVersion, "latest");

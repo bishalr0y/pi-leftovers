@@ -86,13 +86,15 @@ export interface ProbeRequest {
   readonly id: string;
   /** Untrusted inputs; the runner validates them against the registered operation. */
   readonly parameters: readonly string[];
+  /** Reject known remote or ambiguous contexts rather than probing them. */
+  readonly context?: "local" | "remote" | "unknown";
 }
 
 export type ProbeResult =
-  | { readonly status: "ok"; readonly stdout: string }
+  | { readonly status: "ok"; readonly stdout: string; readonly executable: string }
   | {
       readonly status: "unknown";
-      readonly reason: "unavailable" | "denied" | "unsafe" | "timeout" | "cancelled" | "output-limit" | "failed";
+      readonly reason: "unavailable" | "denied" | "unsafe" | "timeout" | "cancelled" | "output-limit" | "failed" | "bad-output";
     };
 
 export interface ReadOnlyProbe {
