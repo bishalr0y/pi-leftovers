@@ -1,0 +1,5 @@
+black v24.10.0
+- black
+- blackd
+pycowsay v0.0.0.2
+- pycowsay
