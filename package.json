@@ -1,6 +1,6 @@
 {
   "name": "pi-leftovers",
-  "version": "0.0.1",
+  "version": "0.1.0",
   "description": "Review global installs found in historical Pi sessions",
   "type": "module",
   "license": "MIT",

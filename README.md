@@ -134,4 +134,4 @@ LEFTOVERS_INTEGRATION_REQUIRED=1 npm run test:integration
 
 For a focused run, pass a file or a name filter: `npm test -- test/index.test.ts` or `npm test -- --test-name-pattern='no-op Pi factory'`.
 
-More: [adding a manager](docs/adding-a-manager.md), [acceptance and benchmark](docs/acceptance.md), [decision state](docs/decision-state.md), [filesystem removal](docs/filesystem-removal.md).
+More: [adding a manager](docs/adding-a-manager.md), [acceptance and benchmark](docs/acceptance.md), [decision state](docs/decision-state.md), [filesystem removal](docs/filesystem-removal.md), [release checklist](docs/release.md).
