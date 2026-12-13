@@ -5,6 +5,7 @@ import { aptAdapter } from "./apt.ts";
 import { brewAdapter } from "./brew.ts";
 import { cargoAdapter } from "./cargo.ts";
 import { dockerAdapter } from "./docker.ts";
+import { goAdapter } from "./go.ts";
 import { npmAdapter } from "./npm.ts";
 import { pipAdapter } from "./pip.ts";
 import { shellInstallerAdapter } from "./shell-installer.ts";
@@ -15,6 +16,7 @@ export const managerAdapters: readonly ManagerAdapter[] = [
   brewAdapter,
   cargoAdapter,
   dockerAdapter,
+  goAdapter,
   npmAdapter,
   pipAdapter,
   shellInstallerAdapter,
