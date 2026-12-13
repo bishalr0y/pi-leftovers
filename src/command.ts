@@ -1,16 +1,19 @@
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { InstallIdentity } from "./contracts.ts";
 import { formatLeftovers, scanLeftovers, type LeftoversList } from "./list.ts";
+import { formatKept, reviewKept, reviewLeftovers, type ReviewServices } from "./review.ts";
+import { createDecisionStore, keptIdentities } from "./state.ts";
 
-const usage = "Usage: /leftovers list — list evidence of global installs without removing anything.";
+const usage = "Usage: /leftovers list (read-only), /leftovers (review), /leftovers all (include probably yours), /leftovers kept (manage keeps).";
 const scanTimeoutMs = 15_000;
 
-type CommandOptions = {
-  readonly list?: (options: { readOnly: boolean; signal: AbortSignal }) => Promise<LeftoversList>;
+type CommandOptions = Partial<ReviewServices> & {
+  readonly list?: (options: { readOnly: boolean; signal: AbortSignal; kept?: readonly InstallIdentity[]; all?: boolean }) => Promise<LeftoversList>;
   readonly stderr?: (text: string) => void;
 };
 
 export function registerLeftovers(pi: Pick<ExtensionAPI, "registerCommand">, {
-  list = scanLeftovers, stderr = (text) => { process.stderr.write(text); },
+  list = scanLeftovers, stderr = (text) => { process.stderr.write(text); }, state = createDecisionStore(), read, makeExecutor,
 }: CommandOptions = {}): void {
   let running = false;
 
@@ -24,14 +27,15 @@ export function registerLeftovers(pi: Pick<ExtensionAPI, "registerCommand">, {
   }
 
   pi.registerCommand("leftovers", {
-    description: "List global install evidence from saved Pi sessions (read-only)",
+    description: "Review global install evidence from saved Pi sessions",
     async handler(args, ctx) {
-      if (args.trim() !== "list") {
+      const command = args.trim();
+      if (!["", "list", "all", "kept"].includes(command)) {
         show(ctx, usage);
         return;
       }
       if (running) {
-        show(ctx, "A leftovers scan is already running.", "warning");
+        show(ctx, "A leftovers scan or review is already running.", "warning");
         return;
       }
       running = true;
@@ -40,7 +44,14 @@ export function registerLeftovers(pi: Pick<ExtensionAPI, "registerCommand">, {
       const parent = ctx.signal;
       const signal = AbortSignal.any([controller.signal, timeout, ...(parent ? [parent] : [])]);
       let unsubscribe: (() => void) | undefined;
+      let scanning = false;
       try {
+        if (command === "kept") {
+          if (ctx.mode === "tui") await reviewKept(state, ctx.ui, parent);
+          else show(ctx, formatKept(await state.read()));
+          return;
+        }
+        scanning = true;
         if (ctx.mode === "tui") {
           unsubscribe = ctx.ui.onTerminalInput((data) => {
             if (data !== "\x1b") return;
@@ -49,15 +60,27 @@ export function registerLeftovers(pi: Pick<ExtensionAPI, "registerCommand">, {
           });
         }
         signal.throwIfAborted();
-        const report = await list({ readOnly: ctx.mode !== "tui", signal });
+        const decisions = await state.read();
         signal.throwIfAborted();
-        show(ctx, formatLeftovers(report));
-      } catch {
-        if (signal.aborted) show(ctx, timeout.aborted ? "Leftovers scan timed out." : "Leftovers scan cancelled.", "warning");
-        else show(ctx, "Could not scan Pi sessions for leftovers.", "error");
-      } finally {
-        running = false;
+        const kept = decisions.status === "ok" ? keptIdentities(decisions.state) : [];
+        const all = command === "all";
+        const report = await list({ readOnly: ctx.mode !== "tui", signal, kept, all });
+        signal.throwIfAborted();
         unsubscribe?.();
+        unsubscribe = undefined;
+        scanning = false;
+        if (decisions.status === "blocked") show(ctx, decisions.warning, "warning");
+        // Native dialogs handle Escape during review. The scan timeout only
+        // applies to extraction/inventory, not to time spent reading a dialog.
+        if (ctx.mode === "tui" && command !== "list" && decisions.canReviewDestructively) {
+          await reviewLeftovers(report, ctx.ui, { state, read, makeExecutor }, { all, signal: parent });
+        } else show(ctx, formatLeftovers(report));
+      } catch {
+        if (scanning && signal.aborted) show(ctx, timeout.aborted ? "Leftovers scan timed out." : "Leftovers scan cancelled.", "warning");
+        else show(ctx, "Could not complete the leftovers command.", "error");
+      } finally {
+        unsubscribe?.();
+        running = false;
       }
     },
   });
