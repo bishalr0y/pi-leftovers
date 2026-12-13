@@ -3,6 +3,7 @@
 // See docs/adding-a-manager.md.
 import { brewAdapter } from "./brew.ts";
 import { cargoAdapter } from "./cargo.ts";
+import { dockerAdapter } from "./docker.ts";
 import { npmAdapter } from "./npm.ts";
 import { shellInstallerAdapter } from "./shell-installer.ts";
 import type { ManagerAdapter } from "./types.ts";
@@ -10,6 +11,7 @@ import type { ManagerAdapter } from "./types.ts";
 export const managerAdapters: readonly ManagerAdapter[] = [
   brewAdapter,
   cargoAdapter,
+  dockerAdapter,
   npmAdapter,
   shellInstallerAdapter,
 ];
