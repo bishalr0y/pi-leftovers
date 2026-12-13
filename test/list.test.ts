@@ -9,8 +9,14 @@ import type { ProbeRequest, ReadOnlyProbe } from "../src/contracts.ts";
 import { npmEvidenceDetector } from "../src/evidence-cache.ts";
 import { formatLeftovers, scanLeftovers, type LeftoversList, type ListingManager } from "../src/list.ts";
 import { createNpmManager } from "../src/npm-inventory.ts";
+import type { DecisionStore } from "../src/state.ts";
 
 const empty: LeftoversList = { candidates: [], sessions: 0, cacheHits: 0, unstableSessions: 0, unavailable: new Map() };
+const emptyState: DecisionStore = {
+  read: async () => ({ status: "ok", canReviewDestructively: true, state: { version: 1, entries: [] } }),
+  keep: async () => assert.fail("unexpected keep"), unkeep: async () => assert.fail("unexpected unkeep"),
+  recordVerifiedRemoval: async () => assert.fail("unexpected removal"),
+};
 
 function harness(mode: ExtensionCommandContext["mode"], list?: Parameters<typeof registerLeftovers>[1], signal?: AbortSignal) {
   const notify: string[] = [];
@@ -46,7 +52,7 @@ function harness(mode: ExtensionCommandContext["mode"], list?: Parameters<typeof
       return target[key];
     },
   });
-  registerLeftovers(pi, { ...list, stderr: (message) => stderr.push(message) });
+  registerLeftovers(pi, { state: emptyState, ...list, stderr: (message) => stderr.push(message) });
   assert.ok(handler);
   return { notify, stderr, get input() { return input; }, run: (args: string) => handler!(args, ctx) };
 }

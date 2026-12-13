@@ -1,11 +1,11 @@
 import { realpath } from "node:fs/promises";
 import { basename, dirname } from "node:path";
 import { reconcile, type Confidence, type ReconcileEvidence, type ReconciledCandidate } from "./confidence.ts";
-import type { Inspection } from "./contracts.ts";
+import type { Inspection, InstallIdentity } from "./contracts.ts";
 import { npmEvidenceDetector, scanEvidence, type CachedEvidence, type EvidenceDetector, type EvidenceScanOptions } from "./evidence-cache.ts";
 import { createNpmManager } from "./npm-inventory.ts";
 import { npmProbeDefinitions } from "./npm-probes.ts";
-import { createInventoryProbe } from "./probes.ts";
+import { createInventoryProbe, type TrustedCommandOptions } from "./probes.ts";
 
 export interface ListingManager {
   readonly detector: EvidenceDetector;
@@ -25,16 +25,21 @@ export interface LeftoversList {
   readonly unavailable: ReadonlyMap<string, string>;
 }
 
+export async function localNpmRuntime(): Promise<TrustedCommandOptions | undefined> {
+  // Trust only the installation of the Node runtime that actually launched Pi.
+  try {
+    const bin = dirname(await realpath(process.execPath));
+    if (basename(bin) === "bin") return { trustedRoots: [dirname(bin)], binDirectories: [bin] };
+  } catch { /* Unresolvable or unsupported Node installation. */ }
+  return undefined;
+}
+
 export const listingManagers: readonly ListingManager[] = [{
   detector: npmEvidenceDetector,
   async inspectCurrent(names, signal) {
-    // Trust only the installation of the Node runtime that actually launched Pi,
-    // not a historical or project-local PATH, npm path, or npm configuration.
-    let bin: string;
-    try { bin = dirname(await realpath(process.execPath)); }
-    catch { return { status: "unknown", reason: "Cannot resolve the current Node installation." }; }
-    if (basename(bin) !== "bin") return { status: "unknown", reason: "Node is not in a supported bin directory." };
-    const runner = createInventoryProbe({ definitions: npmProbeDefinitions(), trustedRoots: [dirname(bin)], binDirectories: [bin] });
+    const runtime = await localNpmRuntime();
+    if (!runtime) return { status: "unknown", reason: "Cannot resolve npm in the current Node installation." };
+    const runner = createInventoryProbe({ ...runtime, definitions: npmProbeDefinitions() });
     return createNpmManager().inspectCurrent(names, runner, signal);
   },
 }];
@@ -56,9 +61,11 @@ function summarize(source: CachedEvidence, scope: string | undefined): Attributi
   };
 }
 
-export async function scanLeftovers({ registry = listingManagers, now, ...options }: Omit<EvidenceScanOptions, "detectors"> & {
+export async function scanLeftovers({ registry = listingManagers, now, kept, all, ...options }: Omit<EvidenceScanOptions, "detectors"> & {
   readonly registry?: readonly ListingManager[];
   readonly now?: () => number;
+  readonly kept?: readonly InstallIdentity[];
+  readonly all?: boolean;
 } = {}): Promise<LeftoversList> {
   const scan = await scanEvidence({ ...options, detectors: registry.map(({ detector }) => detector) });
   const { signal } = options;
@@ -85,7 +92,7 @@ export async function scanLeftovers({ registry = listingManagers, now, ...option
   }
   signal?.throwIfAborted();
   return {
-    candidates: reconcile({ evidence: scan.evidence.map((item) => summarize(item, currentScopes.get(item.manager))), inspections: inventory, now }),
+    candidates: reconcile({ evidence: scan.evidence.map((item) => summarize(item, currentScopes.get(item.manager))), inspections: inventory, kept, all, now }),
     sessions: scan.sessions, cacheHits: scan.cacheHits, unstableSessions: scan.unstableSessions, unavailable,
   };
 }
@@ -93,8 +100,17 @@ export async function scanLeftovers({ registry = listingManagers, now, ...option
 const labels: Record<Confidence, string> = { high: "High", medium: "Medium", unknown: "Unknown", gone: "Gone", "probably-yours": "Probably yours" };
 const rowLimit = 100;
 
-function text(value: string): string {
+export function displayText(value: string): string {
   return value.replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").slice(0, 240);
+}
+
+export function candidateHeader({ evidence, inspection, identity, confidence }: LeftoversList["candidates"][number]): string {
+  const version = inspection?.status === "installed" ? inspection.fingerprint.version : evidence.requestedVersion;
+  const name = displayText(evidence.normalizedName);
+  const spec = version ? `${name}@${displayText(version)}` : `${name} (version unknown)`;
+  const date = new Date(evidence.source.timestamp);
+  const time = Number.isFinite(date.getTime()) ? date.toISOString() : "date unknown";
+  return `${labels[confidence]} | ${displayText(evidence.manager)} ${spec} | ${displayText(identity?.scope ?? "scope unknown")} | ${displayText(evidence.source.project ?? "project unknown")} | ${time}`;
 }
 
 export function formatLeftovers({ candidates, sessions, cacheHits, unstableSessions, unavailable }: LeftoversList): string {
@@ -109,18 +125,13 @@ export function formatLeftovers({ candidates, sessions, cacheHits, unstableSessi
   if (unstableSessions) lines.push(`${unstableSessions} session(s) were incomplete, unreadable, or changed during the scan.`);
   if (candidates.some(({ visibility }) => visibility === "probably-yours")) lines.push("Probably-yours installs are not shown.");
   if (visible.length > rowLimit) lines.push(`Showing the newest ${rowLimit} rows.`);
-  for (const [manager, reason] of unavailable) lines.push(`${text(manager)} inventory unavailable: ${text(reason)}`);
+  for (const [manager, reason] of unavailable) lines.push(`${displayText(manager)} inventory unavailable: ${displayText(reason)}`);
   if (!visible.length) lines.push("No installs to list.");
   for (const candidate of visible.slice(0, rowLimit)) {
-    const { evidence, inspection, identity, removal } = candidate;
-    const version = inspection?.status === "installed" ? inspection.fingerprint.version : evidence.requestedVersion;
-    const packageSpec = version ? `${text(evidence.normalizedName)}@${text(version)}` : `${text(evidence.normalizedName)} (version unknown)`;
-    const date = new Date(evidence.source.timestamp);
-    const dateText = Number.isFinite(date.getTime()) ? date.toISOString() : "date unknown";
-    const reason = unavailable.get(evidence.manager) ? "Current installation could not be checked." : candidate.reason;
-    const cautions = removal.reasons.filter((item) => item !== candidate.reason);
-    lines.push(`\n${labels[candidate.confidence]} | ${text(evidence.manager)} ${packageSpec} | ${text(identity?.scope ?? "scope unknown")} | ${text(evidence.source.project ?? "project unknown")} | ${dateText}`);
-    lines.push(`  ${text(reason)}${cautions.length ? ` ${text(cautions.join(" "))}` : ""}`);
+    const reason = unavailable.get(candidate.evidence.manager) ? "Current installation could not be checked." : candidate.reason;
+    const cautions = candidate.removal.reasons.filter((item) => item !== candidate.reason);
+    lines.push(`\n${candidateHeader(candidate)}`);
+    lines.push(`  ${displayText(reason)}${cautions.length ? ` ${displayText(cautions.join(" "))}` : ""}`);
   }
   return lines.join("\n");
 }

@@ -1,6 +1,30 @@
 # pi-leftovers
 
-pi-leftovers reviews global package installs found in historical Pi sessions. The current extension lists npm evidence only; it does not remove anything.
+pi-leftovers reviews global npm installs found in historical Pi sessions and can remove one package at a time after you explicitly choose **Remove**.
+
+## Commands
+
+| Command | Behavior |
+| --- | --- |
+| `/leftovers list` | Read-only list in every mode |
+| `/leftovers` | TUI review of High, Medium and Unknown items, newest first |
+| `/leftovers all` | Same review, including Probably yours |
+| `/leftovers kept` | Show keeps; in the TUI, select one to Unkeep |
+
+In the review, **Skip for now** is the default (Enter), Escape or **Stop** ends the review, and **Keep** persists for that exact scope. **Remove** appears only when the source session still matches, the item is eligible, and a fresh npm plan was prepared; it is re-verified right before running. There is no bulk option. Sudo, ambiguous, stale, or redacted-selector items show guidance only. Outside the TUI (print, JSON, RPC) every command lists and never prompts or mutates.
+
+Example review dialog (synthetic data):
+
+```text
+Leftovers 1/2: High | npm cowsay@1.6.0 | /home/me/.npm-global | --home-me-app-- | 2025-01-03T00:00:00.000Z
+Source (redacted excerpt): npm install --global cowsay@1.6.0
+Observed mtime is within 30 minutes of the recorded command. Directory mtime is a weak signal, not proof of ownership.
+Exact action (argv, no shell): /usr/local/lib/node_modules/npm/bin/npm-cli.js --global --offline --ignore-scripts ... --prefix=/home/me/.npm-global uninstall -- cowsay
+→ Skip for now
+  Keep
+  Remove
+  Stop
+```
 
 ## List installs
 

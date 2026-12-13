@@ -1,0 +1,165 @@
+import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
+import type { InstallEvidence, InstallFingerprint, InstallIdentity } from "./contracts.ts";
+import { projectEvidenceSelector, readEvidenceCall } from "./evidence-cache.ts";
+import { candidateHeader, displayText, localNpmRuntime, type LeftoversList } from "./list.ts";
+import { detectNpm } from "./npm.ts";
+import { createNpmRemovalExecutor, type RemovalProposal } from "./removal.ts";
+import { parseShellCall } from "./split.ts";
+import { decisionSessionReference, keptIdentities, type DecisionRead, type DecisionStore } from "./state.ts";
+
+const skip = "Skip for now";
+const stop = "Stop";
+const keep = "Keep";
+const remove = "Remove";
+const done = "Done (no changes)";
+
+type Candidate = LeftoversList["candidates"][number];
+type ReviewUI = Pick<ExtensionCommandContext["ui"], "select" | "notify">;
+export type ReviewExecutor = Pick<ReturnType<typeof createNpmRemovalExecutor>, "prepare" | "execute">;
+export interface ReviewServices {
+  readonly state: DecisionStore;
+  readonly read?: typeof readEvidenceCall;
+  readonly makeExecutor?: (fingerprint: InstallFingerprint) => Promise<ReviewExecutor | undefined>;
+}
+
+function resolveEvidence(item: Candidate, call: Awaited<ReturnType<typeof readEvidenceCall>>): InstallEvidence | undefined {
+  const source = item.evidence.source;
+  if (!call || call.timestamp !== source.timestamp || source.manager !== "npm") return undefined;
+  const matching = parseShellCall(call).flatMap(detectNpm).filter((evidence) => {
+    const selector = projectEvidenceSelector(evidence.requestedVersion);
+    const projected = typeof selector === "object" ? selector.exact : selector;
+    const expected = typeof source.selector === "object" ? source.selector.exact : source.selector;
+    const flags = [...new Set([...evidence.uncertainty, ...evidence.command.uncertainty])].sort();
+    const manual = evidence.manualOnly || projected === "redacted" || Object.keys(evidence.command.context.scopeOverrides).length > 0;
+    return evidence.normalizedName === source.normalizedName && projected === expected && manual === source.manualOnly
+      && evidence.command.context.sudo === source.sudo && flags.join() === [...source.uncertainty].sort().join();
+  });
+  return matching.length === 1 ? { ...matching[0], identity: item.identity } : undefined;
+}
+
+function sourceDisplay(item: Candidate, evidence: InstallEvidence): string {
+  const { selector } = item.evidence.source;
+  // Show only the recognized operation and the selected registry spec. Never
+  // echo original shell text, unrelated argv, assignments, or unscreened tags.
+  const spec = displayText(evidence.normalizedName) + (typeof selector === "object" ? `@${selector.exact}` : selector === "redacted" ? "@<selector redacted>" : "");
+  return `${evidence.command.context.sudo ? "sudo " : ""}npm install --global ${spec}`;
+}
+
+function argvDisplay({ plan }: RemovalProposal): string | undefined {
+  const fields = [plan.executable, ...plan.args];
+  if (fields.some((arg) => /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/u.test(arg))) return undefined;
+  return fields.map((arg) => /^[A-Za-z0-9_./@=+-]+$/.test(arg) ? arg : `'${arg.replaceAll("'", `'\\''`)}'`).join(" ");
+}
+
+async function npmExecutor(fingerprint: InstallFingerprint, state: DecisionStore): Promise<ReviewExecutor | undefined> {
+  const runtime = await localNpmRuntime();
+  if (runtime && fingerprint.manager === "npm") return createNpmRemovalExecutor({ ...runtime, targets: [fingerprint], state });
+  return undefined;
+}
+
+export async function reviewLeftovers(report: LeftoversList, ui: ReviewUI, {
+  state, read = readEvidenceCall, makeExecutor = (fingerprint) => npmExecutor(fingerprint, state),
+}: ReviewServices, { all = false, signal }: { all?: boolean; signal?: AbortSignal } = {}): Promise<void> {
+  const visible = report.candidates.filter((item) => item.visibility === "visible" && (all || item.confidence !== "probably-yours"));
+  const keptCount = report.candidates.filter(({ visibility }) => visibility === "kept").length;
+  const goneCount = report.candidates.filter(({ confidence }) => confidence === "gone").length;
+  const unknownCount = visible.filter(({ confidence }) => confidence === "unknown").length;
+  const hiddenCount = report.candidates.filter(({ visibility, confidence }) => visibility === "probably-yours"
+    || (!all && visibility === "visible" && confidence === "probably-yours")).length;
+  ui.notify(`Scanned ${report.sessions} Pi session(s): ${visible.length} to review (${unknownCount} unknown), ${goneCount} gone, ${keptCount} already kept, ${hiddenCount} probably yours hidden.`, "info");
+  if (report.unstableSessions) ui.notify(`${report.unstableSessions} session(s) were incomplete, unreadable, or changed during the scan.`, "warning");
+  let removed = 0;
+  let kept = 0;
+  let skipped = 0;
+  let failed = 0;
+  let unverified = 0;
+  let stopped = false;
+  for (const [index, candidate] of visible.entries()) {
+    if (signal?.aborted) { stopped = true; break; }
+    let raw: InstallEvidence | undefined;
+    const reference = candidate.evidence.source.reference;
+    try { raw = resolveEvidence(candidate, await read(reference, signal)); }
+    catch { /* Unavailable source never authorizes removal. */ }
+    if (signal?.aborted) { stopped = true; break; }
+    let executor: ReviewExecutor | undefined;
+    let proposal: RemovalProposal | undefined;
+    if (raw && candidate.removal.eligible && candidate.inspection?.status === "installed") {
+      try {
+        executor = await makeExecutor(candidate.inspection.fingerprint);
+        const prepared = await executor?.prepare({ mode: "tui", evidence: raw, inspection: candidate.inspection, all, reference });
+        if (prepared?.status === "ready") proposal = prepared.proposal;
+      } catch { /* A failed preparation is guidance only. */ }
+    }
+    const action = proposal && argvDisplay(proposal);
+    const choices = [skip];
+    if (raw?.identity) choices.push(keep);
+    if (action) choices.push(remove);
+    choices.push(stop);
+    const guidance = raw ? "Manual review only; verify the install in its current scope before acting."
+      : "Manual review only; the source is unavailable, changed, or ambiguous. Re-scan before acting.";
+    const details = [
+      `Leftovers ${index + 1}/${visible.length}: ${candidateHeader(candidate)}`,
+      raw ? `Source (redacted excerpt): ${sourceDisplay(candidate, raw)}` : "Source: unavailable or changed",
+      displayText(candidate.reason),
+      ...candidate.removal.reasons.filter((reason) => reason !== candidate.reason).map(displayText),
+      action ? `Exact action (argv, no shell): ${action}` : guidance,
+    ];
+    const choice = await ui.select(details.join("\n"), choices, { signal, blockedKind: action ? "permission" : "question" });
+    if (signal?.aborted || choice === undefined || choice === stop) { stopped = true; break; }
+    if (choice === keep && raw?.identity) {
+      try {
+        await state.keep(raw.identity, decisionSessionReference(raw.command.call), signal);
+        kept++;
+      } catch {
+        failed++;
+        ui.notify("Could not save Keep for this package.", "warning");
+      }
+    } else if (choice === remove && action && executor && proposal) {
+      try {
+        const result = await executor.execute({ mode: "tui", choice: "remove", proposal, signal });
+        if (result.status === "removed") {
+          removed++;
+          ui.notify(result.warning ?? `Removed ${displayText(candidate.evidence.normalizedName)} (verified absent).`, result.warning ? "warning" : "info");
+        } else {
+          if (result.status === "unverified") unverified++;
+          else failed++;
+          ui.notify(displayText(result.reason), "warning");
+        }
+      } catch {
+        unverified++;
+        ui.notify("The removal outcome could not be verified.", "warning");
+      }
+    } else skipped++;
+  }
+  ui.notify(`${stopped ? "Review stopped" : "Review complete"}: ${removed} removed, ${kept} kept, ${skipped} skipped, ${failed} failed, ${unverified} unverified.`, "info");
+}
+
+function keepLabel(id: InstallIdentity): string {
+  return `${displayText(id.manager)} ${displayText(id.normalizedName)} | ${displayText(id.scope)}`;
+}
+
+export function formatKept(result: DecisionRead): string {
+  if (result.status === "blocked") return result.warning;
+  const kept = keptIdentities(result.state);
+  return kept.length ? [`${kept.length} kept package(s):`, ...kept.map(keepLabel)].join("\n") : "No kept packages.";
+}
+
+export async function reviewKept(state: DecisionStore, ui: ReviewUI, signal?: AbortSignal): Promise<void> {
+  while (!signal?.aborted) {
+    const result = await state.read();
+    if (result.status !== "ok") { ui.notify(result.warning, "warning"); return; }
+    const kept = keptIdentities(result.state);
+    if (!kept.length) { ui.notify("No kept packages.", "info"); return; }
+    const options = kept.map((id, index) => `${index + 1}. ${keepLabel(id)}`);
+    const answer = await ui.select("Kept packages: select an entry to manage it", [done, ...options], { signal });
+    if (signal?.aborted || !answer || answer === done) return;
+    const identity = kept[options.indexOf(answer)];
+    if (!identity) return;
+    const choice = await ui.select(`Keep or unkeep ${keepLabel(identity)}?`, ["Keep (no changes)", "Unkeep", done], { signal });
+    if (signal?.aborted || !choice || choice === done) return;
+    if (choice === "Unkeep") {
+      try { await state.unkeep(identity, signal); ui.notify(`Cleared Keep for ${keepLabel(identity)}. Nothing was removed.`, "info"); }
+      catch { ui.notify("Could not clear this keep decision.", "warning"); return; }
+    }
+  }
+}

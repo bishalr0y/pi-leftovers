@@ -16,11 +16,19 @@ const exactVersion = /^v?(\d{1,6}\.\d{1,6}\.\d{1,6})$/;
 
 type Stamp = Pick<Stats, "size" | "mtimeMs" | "ctimeMs" | "dev" | "ino">;
 const stampKeys = ["size", "mtimeMs", "ctimeMs", "dev", "ino"] as const;
+/** Unbounded tags and ranges must not enter the cache. */
+export type CachedSelector = "none" | "redacted" | { readonly exact: string };
+
+export function projectEvidenceSelector(requested: string | undefined): CachedSelector {
+  if (requested === undefined) return "none";
+  const version = exactVersion.exec(requested)?.[1];
+  return version === undefined ? "redacted" : { exact: version };
+}
+
 type Datum = {
   readonly manager: string;
   readonly normalizedName: string;
-  /** Unbounded tags and ranges must not enter the cache. */
-  readonly selector: "none" | "redacted" | { readonly exact: string };
+  readonly selector: CachedSelector;
   readonly timestamp: number;
   readonly callIndex: number;
   readonly manualOnly: boolean;
@@ -187,8 +195,7 @@ function extract(calls: readonly ShellCall[], detectors: Map<string, EvidenceDet
       for (const detector of detectors.values()) {
         for (const item of detector.detect(command)) {
           if (item.manager !== detector.id || !cacheableName(item.normalizedName, detector)) continue;
-          const version = item.requestedVersion === undefined ? undefined : exactVersion.exec(item.requestedVersion)?.[1];
-          const selector = item.requestedVersion === undefined ? "none" : version === undefined ? "redacted" : { exact: version };
+          const selector = projectEvidenceSelector(item.requestedVersion);
           const uncertainty = [...new Set([...item.uncertainty, ...command.uncertainty])].sort();
           data.push({ manager: detector.id, normalizedName: item.normalizedName, selector, timestamp: call.timestamp, callIndex,
             sudo: command.context.sudo, uncertainty,
