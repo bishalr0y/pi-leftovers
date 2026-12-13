@@ -126,10 +126,12 @@ test("returns sanitized unknown reasons for failed, missing, denied, invalid, an
 
 test("caps combined output and bounds hung subprocesses and cancellation", async (t) => {
   const { trusted, executable, runner } = await fixture(t);
-  await executable(trusted, "noisy", "printf 12345678; printf abcdefgh >&2; /bin/sleep 3");
+  await executable(trusted, "noisy", "printf 12345678; printf abcdefgh >&2");
   await executable(trusted, "hung", "/bin/sleep 3 & wait");
-  const probe = runner([definition("noisy"), definition("hung", { id: "hung" })], { maxOutputBytes: 12, timeoutMs: 400 });
-  assert.deepEqual(await probe.run(request("fixture")), unknown("output-limit"));
+  // Keep the output-limit assertion independent of the deliberately short deadline.
+  const capped = runner([definition("noisy")], { maxOutputBytes: 12 });
+  assert.deepEqual(await capped.run(request("fixture")), unknown("output-limit"));
+  const probe = runner([definition("hung", { id: "hung" })], { timeoutMs: 400 });
   assert.deepEqual(await probe.run(request("hung")), unknown("timeout"));
   assert.deepEqual(await probe.run(request("hung"), AbortSignal.timeout(100)), unknown("cancelled"));
   assert.deepEqual(await probe.run(request("hung"), AbortSignal.abort()), unknown("cancelled"));

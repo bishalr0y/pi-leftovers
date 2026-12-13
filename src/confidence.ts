@@ -3,9 +3,19 @@ import { sameFingerprint, type InstallEvidence, type InstallIdentity, type Inspe
 export type Confidence = "high" | "medium" | "probably-yours" | "gone" | "unknown";
 export type CandidateVisibility = "visible" | "probably-yours" | "gone" | "kept";
 
-export interface ReconciledCandidate {
+/** The fields needed for attribution, without requiring transcript text or argv. */
+export interface ReconcileEvidence extends Omit<InstallEvidence, "command"> {
+  readonly selectorUnverified?: boolean;
+  readonly command: {
+    readonly call: Pick<InstallEvidence["command"]["call"], "sessionId" | "sessionPath" | "callId" | "timestamp" | "result">;
+    readonly context: Pick<InstallEvidence["command"]["context"], "sudo">;
+    readonly uncertainty: InstallEvidence["command"]["uncertainty"];
+  };
+}
+
+export interface ReconciledCandidate<T extends ReconcileEvidence = InstallEvidence> {
   readonly identity: InstallIdentity | null;
-  readonly evidence: InstallEvidence;
+  readonly evidence: T;
   readonly evidenceCount: number;
   readonly inspection: Inspection | undefined;
   readonly confidence: Confidence;
@@ -15,8 +25,8 @@ export interface ReconciledCandidate {
   readonly removal: { readonly eligible: boolean; readonly reasons: readonly string[] };
 }
 
-export interface ReconcileOptions {
-  readonly evidence: readonly InstallEvidence[];
+export interface ReconcileOptions<T extends ReconcileEvidence = InstallEvidence> {
+  readonly evidence: readonly T[];
   readonly inspections: readonly Inspection[];
   /** Keeps match the exact scope; removal history never suppresses a candidate. */
   readonly kept?: readonly InstallIdentity[];
@@ -37,7 +47,7 @@ function identityKey(identity: InstallIdentity): string {
   return key(identity.manager, identity.scope, identity.normalizedName);
 }
 
-function boundIdentity(item: InstallEvidence): InstallIdentity | null {
+function boundIdentity(item: ReconcileEvidence): InstallIdentity | null {
   const identity = item.identity;
   return identity && identity.scope && item.normalizedName && identity.manager === item.manager
     && identity.normalizedName === item.normalizedName ? identity : null;
@@ -51,23 +61,22 @@ function compareText(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
-function cautionKey(item: InstallEvidence): string {
+function cautionKey(item: ReconcileEvidence): string {
   const { command } = item;
   const { isError, exitCode } = command.call.result;
   const failed = isError || (exitCode !== null && exitCode !== 0);
-  const flags = (item.manualOnly ? 1 : 0) + (command.context.sudo ? 2 : 0) + (failed ? 4 : 0);
-  return JSON.stringify([flags, [...new Set([...item.uncertainty, ...command.uncertainty])].sort().join(",")]);
+  const flags = (item.manualOnly ? 1 : 0) + (command.context.sudo ? 2 : 0) + (failed ? 4 : 0) + (item.selectorUnverified ? 8 : 0);
+  return JSON.stringify([flags.toString(16), [...new Set([...item.uncertainty, ...command.uncertainty])].sort().join(",")]);
 }
 
-function compareEvidence(a: InstallEvidence, b: InstallEvidence, now: number): number {
+function compareEvidence(a: ReconcileEvidence, b: ReconcileEvidence, now: number): number {
   const x = a.command.call;
   const y = b.command.call;
   const xTime = knownTime(x.timestamp, now) ? x.timestamp : -1;
   const yTime = knownTime(y.timestamp, now) ? y.timestamp : -1;
   return yTime - xTime || compareText(x.sessionId, y.sessionId) || compareText(x.sessionPath, y.sessionPath)
     || compareText(x.callId, y.callId) || compareText(a.requestedVersion ?? "", b.requestedVersion ?? "")
-    || compareText(a.requestedName, b.requestedName) || compareText(x.command, y.command)
-    || compareText(cautionKey(b), cautionKey(a));
+    || compareText(a.requestedName, b.requestedName) || compareText(cautionKey(b), cautionKey(a));
 }
 
 function equalInspection(a: Inspection, b: Inspection): boolean {
@@ -89,15 +98,16 @@ function temporalRank(callTime: number, observed: number | null, now: number): P
   return { confidence: "probably-yours", reason: `Observed mtime is more than 24 hours later; the package may have been reinstalled. ${timeCaveat}` };
 }
 
-function requestedVersionMatches(item: InstallEvidence, observed: string | null): boolean {
+function requestedVersionMatches(item: ReconcileEvidence, observed: string | null): boolean {
+  if (item.selectorUnverified) return false;
   if (item.requestedVersion === undefined) return true;
   // npm accepts v-prefixed exact versions, but inventory reports them without v.
   const requested = item.manager === "npm" ? item.requestedVersion.replace(/^v(?=\d)/, "") : item.requestedVersion;
   return requested === observed;
 }
 
-function reconcileGroup(group: readonly InstallEvidence[], identity: InstallIdentity | null, inspection: Inspection | null | undefined,
-  kept: boolean, all: boolean, now: number): ReconciledCandidate {
+function reconcileGroup<T extends ReconcileEvidence>(group: readonly T[], identity: InstallIdentity | null, inspection: Inspection | null | undefined,
+  kept: boolean, all: boolean, now: number): ReconciledCandidate<T> {
   const ordered = [...group].sort((a, b) => compareEvidence(a, b, now));
   const observed = inspection?.status === "installed" && knownTime(inspection.installedAt, now) ? inspection.installedAt : null;
   const evidence = (observed === null ? undefined : ordered.find(({ command: { call } }) =>
@@ -105,7 +115,8 @@ function reconcileGroup(group: readonly InstallEvidence[], identity: InstallIden
   const { call, context } = evidence.command;
   const uncertainty = new Set([...evidence.uncertainty, ...evidence.command.uncertainty]);
   const ambiguousIdentity = uncertainty.has("scope") || uncertainty.has("identity") || uncertainty.has("expansion");
-  const conflictingSelectors = group.some((item) => item !== evidence && item.requestedVersion !== evidence.requestedVersion
+  const conflictingSelectors = group.some((item) => item !== evidence
+    && (item.requestedVersion !== evidence.requestedVersion || Boolean(item.selectorUnverified) !== Boolean(evidence.selectorUnverified))
     && (item.command.call.timestamp === call.timestamp || (item.command.call.sessionPath === call.sessionPath
       && item.command.call.sessionId === call.sessionId && item.command.call.callId === call.callId)));
 
@@ -142,7 +153,7 @@ function reconcileGroup(group: readonly InstallEvidence[], identity: InstallIden
 }
 
 /** Pure reconciliation: identities must be assigned to an observed scope upstream. */
-export function reconcile({ evidence, inspections, kept = [], all = false, now = Date.now }: ReconcileOptions): ReconciledCandidate[] {
+export function reconcile<T extends ReconcileEvidence>({ evidence, inspections, kept = [], all = false, now = Date.now }: ReconcileOptions<T>): ReconciledCandidate<T>[] {
   const at = now();
   const keepKeys = new Set(kept.map(identityKey));
   const inventory = new Map<string, Inspection | null>();
@@ -152,7 +163,7 @@ export function reconcile({ evidence, inspections, kept = [], all = false, now =
     if (previous === null) continue;
     inventory.set(id, previous && !equalInspection(previous, item) ? null : item);
   }
-  const groups = new Map<string, { identity: InstallIdentity | null; items: InstallEvidence[] }>();
+  const groups = new Map<string, { identity: InstallIdentity | null; items: T[] }>();
   for (const item of evidence) {
     const identity = boundIdentity(item);
     const id = key(item.manager, identity?.scope ?? null, item.normalizedName);

@@ -16,6 +16,7 @@ export interface SessionScanOptions {
   /** Override the sessions directory itself, not Pi's agent directory. */
   readonly root?: string;
   readonly onDiagnostic?: Report;
+  readonly signal?: AbortSignal;
 }
 
 export interface SessionFile {
@@ -41,7 +42,8 @@ function diagnosticForRead(error: unknown): SessionDiagnostic["code"] {
 }
 
 /** Pi uses one project directory per cwd. Also accept files directly in an override root. */
-export async function* discoverSessions({ root, onDiagnostic = () => {} }: SessionScanOptions = {}): AsyncGenerator<SessionFile> {
+export async function* discoverSessions({ root, onDiagnostic = () => {}, signal }: SessionScanOptions = {}): AsyncGenerator<SessionFile> {
+  signal?.throwIfAborted();
   const requested = resolve(root ?? join((await import("@earendil-works/pi-coding-agent")).getAgentDir(), "sessions"));
   let canonical: string;
   try {
@@ -54,6 +56,7 @@ export async function* discoverSessions({ root, onDiagnostic = () => {} }: Sessi
   }
 
   async function* entries(directory: string, atRoot: boolean): AsyncGenerator<SessionFile> {
+    signal?.throwIfAborted();
     let children;
     try {
       if (!(await lstat(directory)).isDirectory() || await realpath(directory) !== directory) {
@@ -67,6 +70,7 @@ export async function* discoverSessions({ root, onDiagnostic = () => {} }: Sessi
     }
     children.sort((a, b) => a.name < b.name ? -1 : a.name > b.name ? 1 : 0);
     for (const child of children) {
+      signal?.throwIfAborted();
       const path = join(directory, child.name);
       if (child.isSymbolicLink()) {
         onDiagnostic({ path, code: "unsafe-path" });
@@ -226,7 +230,8 @@ async function parseSession(file: SessionFile, input: AsyncIterable<string>, rep
 }
 
 /** Read only regular, non-link JSONL files inside the discovery root. */
-export async function readSession(file: SessionFile, onDiagnostic: Report = () => {}): Promise<ShellCall[]> {
+export async function readSession(file: SessionFile, onDiagnostic: Report = () => {}, signal?: AbortSignal): Promise<ShellCall[]> {
+  signal?.throwIfAborted();
   const path = resolve(file.path);
   const root = resolve(file.root);
   const rel = relative(root, path);
@@ -250,7 +255,7 @@ export async function readSession(file: SessionFile, onDiagnostic: Report = () =
         unsafe();
         return [];
       }
-      const stream = fd.createReadStream({ encoding: "utf8", autoClose: false });
+      const stream = fd.createReadStream({ encoding: "utf8", autoClose: false, signal });
       try {
         return await parseSession(file, stream, onDiagnostic);
       } finally {
@@ -260,6 +265,7 @@ export async function readSession(file: SessionFile, onDiagnostic: Report = () =
       await fd.close();
     }
   } catch (error) {
+    signal?.throwIfAborted();
     onDiagnostic({ path, code: diagnosticForRead(error) });
     return [];
   }
@@ -268,7 +274,7 @@ export async function readSession(file: SessionFile, onDiagnostic: Report = () =
 export async function scanSessions(options: SessionScanOptions = {}): Promise<ShellCall[]> {
   const calls: ShellCall[] = [];
   for await (const file of discoverSessions(options)) {
-    for (const call of await readSession(file, options.onDiagnostic)) calls.push(call);
+    for (const call of await readSession(file, options.onDiagnostic, options.signal)) calls.push(call);
   }
   return calls;
 }
