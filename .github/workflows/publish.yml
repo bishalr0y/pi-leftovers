@@ -24,7 +24,6 @@ jobs:
         with:
           # Same Node as Package checks; tests assume this, not Node 24.
           node-version: 22.19.0
-          registry-url: https://registry.npmjs.org
           cache: npm
       - run: npm ci
       - run: npm run check
@@ -38,11 +37,11 @@ jobs:
             exit 1
           fi
       # Trusted publishing needs npm ≥ 11.5.1. npm@latest (12) refuses Node 22.19.
+      # Do not set registry-url here: setup-node would write a dummy
+      # NODE_AUTH_TOKEN and npm would skip OIDC trusted publishing.
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-          registry-url: https://registry.npmjs.org
-          package-manager-cache: false
       - run: npm publish --access public --ignore-scripts
 
   github-release:
