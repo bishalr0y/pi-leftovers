@@ -1,14 +1,14 @@
 import type { InstallEvidence, InstallFingerprint, Inspection, Manager, ReadOnlyProbe } from "../contracts.ts";
 import type { CachedSelector, EvidenceDetector } from "../evidence-cache.ts";
 import type { ProbeDefinition, TrustedCommandOptions } from "../probes.ts";
-import type { createRemovalExecutor } from "../removal.ts";
+import type { ApprovedPlan, RemovalExecutor } from "../removal.ts";
 import type { DecisionStore } from "../state.ts";
 
 export type CurrentInventory =
   | { readonly status: "ok"; readonly scope: string; readonly inspections: readonly Inspection[] }
   | { readonly status: "unknown"; readonly reason: string };
 
-export type ReviewExecutor = Pick<ReturnType<typeof createRemovalExecutor>, "prepare" | "execute">;
+export type ReviewExecutor = Pick<RemovalExecutor<ApprovedPlan>, "prepare" | "execute">;
 
 /**
  * One package manager. Register it in src/managers/index.ts; see docs/adding-a-manager.md.
