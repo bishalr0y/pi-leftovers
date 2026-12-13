@@ -39,7 +39,9 @@ export function createManualManager(overrides: Partial<ManagerAdapter> = {}): Ma
     },
     isCacheableName: (value) => name.test(value),
     runtime: async () => ({ trustedRoots: [fakeScope], binDirectories: [`${fakeScope}/bin`] }),
-    probeDefinitions: () => [],
+    // Declared for realism; tests answer it through injected fake probes.
+    probeDefinitions: () => [{ id: "fakepm.list", program: "fakepm", offline: true,
+      args: (parameters) => parameters.length ? undefined : ["list"], validateOutput: (stdout) => parse({ status: "ok", executable: "", stdout }) !== undefined }],
     async inspectCurrent(names, probe, signal) {
       const rows = parse(await probe.run({ id: "fakepm.list", parameters: [] }, signal));
       if (!rows) return { status: "unknown", reason: "fakepm inventory unavailable" };

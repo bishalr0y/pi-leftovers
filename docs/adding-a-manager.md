@@ -54,6 +54,15 @@ everyone. No manual cache migration is needed.
 - `describeSource()` returns a redacted excerpt of the recognized operation,
   not the original command.
 
+### Report-only adapters
+
+Some evidence has no inventory at all (for example `curl … | sh`, see
+`src/managers/shell-installer.ts`). Such an adapter returns no
+`probeDefinitions()`, never runs a process, reports every item as `unknown`,
+marks all evidence manual-only, returns only `manual` plans, and omits
+`createExecutor`. The conformance suite detects an empty probe list and
+checks these rules instead of the batching and revalidation checks.
+
 A manager that is never referenced by evidence is never resolved or probed.
 
 ## Conformance tests
