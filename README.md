@@ -1,16 +1,20 @@
+<p align="center">
+  <img src="assets/hero.gif" alt="pi-leftovers: scan historical Pi sessions, review leftover host installs, remove one at a time" width="760">
+</p>
+
 # pi-leftovers
 
-pi-leftovers finds global installs in your **historical Pi sessions**, lists them with an honest confidence rating, and can remove one at a time after you explicitly choose **Remove** in the TUI. It is about the *host*: packages, binaries and images that a coding agent installed on your machine. It is not an agent-state cleaner. Tools such as agentrinse or agent-janitor, which tidy an agent's own caches and session files, solve a different problem; this README makes no comparison beyond that.
+**Scan historical Pi sessions. Review leftover host installs. Remove one at a time.**
 
-It never guarantees a complete history, never proves ownership, and cannot roll a removal back.
+pi-leftovers is a Pi extension for the *host*: packages, binaries, and images a coding agent installed on your machine. It reads **saved Pi sessions**, lists what it can still see, rates each row honestly, and will remove an item only after you pick **Remove** in the TUI — one at a time, never in bulk.
 
-## Install
+It is not an agent-state cleaner. Tools that tidy an agent's caches and session files solve a different problem. This tool never guarantees a complete history, never proves ownership, and cannot roll a removal back.
 
 ```sh
 pi install npm:pi-leftovers
 ```
 
-Requirements: Linux or macOS, Node.js 22.19.0 or later, and Pi (tested with 1.10.0; Pi supplies its SDK at runtime). From a source checkout, run `pi -e ./src/index.ts` instead.
+Linux or macOS, Node.js 22.19.0 or later, and Pi (tested with 1.10.0; Pi supplies its SDK at runtime). From a source checkout: `pi -e ./src/index.ts`.
 
 ## Commands
 
@@ -21,7 +25,7 @@ Requirements: Linux or macOS, Node.js 22.19.0 or later, and Pi (tested with 1.10
 | `/leftovers all` | Same review, including Probably yours |
 | `/leftovers kept` | Show keeps; in the TUI, select one to Unkeep |
 
-In the review, **Skip for now** is the default (Enter), Escape or **Stop** ends the review, and **Keep** persists for that exact manager and scope until you clear it. **Remove** appears only when the source session still matches, the item is eligible, and the manager prepared an exact, fixed action; that action is re-verified against fresh inventory immediately before it runs, and removal is recorded only after the item is confirmed gone. There is no bulk option. Items with sudo, ambiguity, a stale or redacted version selector, or a manual-only manager show guidance only. Outside the TUI (print, JSON, RPC) every command only lists: it never prompts or mutates.
+In the review, **Skip for now** is the default (Enter). Escape or **Stop** ends the review. **Keep** persists for that exact manager and scope until you clear it. **Remove** appears only when the source session still matches, the item is eligible, and the manager prepared an exact, fixed action; that action is re-verified against fresh inventory immediately before it runs, and removal is recorded only after the item is confirmed gone. There is no bulk option. Items with sudo, ambiguity, a stale or redacted version selector, or a manual-only manager show guidance only. Outside the TUI (print, JSON, RPC) every command only lists: it never prompts or mutates.
 
 Sample `/leftovers list` output (a synthetic run; the `apt` row shows guidance only):
 

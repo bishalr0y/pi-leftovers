@@ -15,7 +15,7 @@ test("package manifest has the release shape and no lifecycle scripts", async ()
   assert.equal(manifest.name, "pi-leftovers");
   assert.match(String(manifest.version), /^\d+\.\d+\.\d+$/);
   assert.equal(manifest.license, "MIT");
-  assert.deepEqual(manifest.files, ["src/"]);
+  assert.deepEqual(manifest.files, ["src/", "assets/hero.gif", "assets/hero.png"]);
   assert.deepEqual((manifest.pi as { extensions: string[] }).extensions, ["./src/index.ts"]);
   assert.ok((manifest.keywords as string[]).includes("pi-package"));
   for (const hook of ["preinstall", "install", "postinstall", "prepare", "prepublish", "prepublishOnly", "prepack", "postpack"]) {
@@ -28,7 +28,12 @@ test("npm pack contains only license, readme, manifest and src, and every relati
   const { stdout } = await run(npm, ["pack", "--dry-run", "--json", "--ignore-scripts"], { cwd: root, env: { PATH: dirname(process.execPath), HOME: process.env.HOME ?? "" } });
   const [pack] = JSON.parse(stdout) as [{ files: { path: string }[] }];
   const paths = pack.files.map(({ path }) => path);
-  assert.deepEqual(paths.filter((path) => !path.startsWith("src/")).sort(), ["LICENSE", "README.md", "package.json"]);
+  assert.deepEqual(
+    paths.filter((path) => !path.startsWith("src/") && !path.startsWith("assets/")).sort(),
+    ["LICENSE", "README.md", "package.json"],
+  );
+  assert.ok(paths.includes("assets/hero.gif"));
+  assert.ok(paths.includes("assets/hero.png"));
   assert.ok(paths.every((path) => !/(^|\/)(test|fixtures|node_modules|docs|scripts)\//.test(path) && !/\.(test|spec)\.|\.env|\.log$|\.map$|state\.json/.test(path)), "unexpected file in the package");
   assert.ok(paths.includes("src/index.ts"));
   const shipped = new Set(paths);
