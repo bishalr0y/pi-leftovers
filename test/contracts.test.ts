@@ -16,6 +16,7 @@ const evidence: InstallEvidence = {
   manager: "fixture",
   identity: fingerprint,
   requestedName: "@scope/thing",
+  normalizedName: "@scope/thing",
   requestedVersion: "latest",
   uncertainty: [],
   manualOnly: false,
