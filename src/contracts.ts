@@ -1,0 +1,134 @@
+export interface ShellCall {
+  readonly sessionId: string;
+  readonly sessionPath: string;
+  readonly callId: string;
+  readonly cwd: string;
+  /** Unix milliseconds at the time of the call. */
+  readonly timestamp: number;
+  readonly command: string;
+  readonly result: {
+    readonly isError: boolean;
+    /** null if the transcript reports no exit code. */
+    readonly exitCode: number | null;
+  };
+}
+
+export type Uncertainty = "expansion" | "execution" | "scope" | "identity";
+
+export interface ParsedCommand {
+  readonly call: ShellCall;
+  readonly argv: readonly string[];
+  readonly context: {
+    readonly cwd: string;
+    readonly virtualEnv: string | null;
+    readonly sudo: boolean;
+    /** Only allowlisted, manager-relevant scope overrides; never the full environment. */
+    readonly scopeOverrides: Readonly<Record<string, string>>;
+  };
+  readonly uncertainty: readonly Uncertainty[];
+}
+
+export interface InstallIdentity {
+  readonly manager: string;
+  /** Adapter-defined, canonical installation scope (e.g. an npm prefix), not the call's cwd. */
+  readonly scope: string;
+  /** Adapter-normalized name, including any package namespace. */
+  readonly normalizedName: string;
+}
+
+export interface InstallEvidence {
+  readonly command: ParsedCommand;
+  readonly manager: string;
+  readonly requestedName: string;
+  /** Requested specifier or tag, never an observed installation version. */
+  readonly requestedVersion?: string;
+  /** null if no specific identity can be attributed yet. */
+  readonly identity: InstallIdentity | null;
+  readonly uncertainty: readonly Uncertainty[];
+  readonly manualOnly: boolean;
+}
+
+export interface InstallFingerprint extends InstallIdentity {
+  readonly executable: string;
+  readonly location: string;
+  readonly version: string | null;
+  /** An immutable manager-provided identifier if available (not a timestamp). */
+  readonly immutableId?: string;
+}
+
+export interface InstalledInspection {
+  readonly status: "installed";
+  readonly fingerprint: InstallFingerprint;
+  /** Unix milliseconds, or null when the manager cannot establish a time. */
+  readonly installedAt: number | null;
+}
+
+export type Inspection = InstalledInspection
+  | { readonly status: "absent"; readonly identity: InstallIdentity }
+  | { readonly status: "unknown"; readonly identity: InstallIdentity; readonly reason: string };
+
+export type RemovalPlan =
+  | { readonly kind: "argv"; readonly executable: string; readonly args: readonly string[] }
+  | {
+      readonly kind: "file";
+      /** Adapter-owned root; the eventual executor must verify ownership and containment. */
+      readonly root: string;
+      readonly targets: readonly {
+        /** Literal path relative to root, never a glob. */
+        readonly relativePath: string;
+        readonly kind: "file" | "directory";
+      }[];
+    }
+  | { readonly kind: "manual"; readonly reason: string; readonly displayCommand?: string };
+
+export interface ProbeRequest {
+  /** Identifies a read-only operation registered by an adapter, not an executable path. */
+  readonly id: string;
+  /** Untrusted inputs; the runner validates them against the registered operation. */
+  readonly parameters: readonly string[];
+}
+
+export type ProbeResult =
+  | { readonly status: "ok"; readonly stdout: string }
+  | {
+      readonly status: "unknown";
+      readonly reason: "unavailable" | "denied" | "unsafe" | "timeout" | "cancelled" | "output-limit" | "failed";
+    };
+
+export interface ReadOnlyProbe {
+  run(request: ProbeRequest, signal?: AbortSignal): Promise<ProbeResult>;
+}
+
+export interface Manager {
+  readonly id: string;
+  /** Pure: do not resolve executables, expand shell input, or inspect the host here. */
+  detect(command: ParsedCommand): readonly InstallEvidence[];
+  inspect(identities: readonly InstallIdentity[], probe: ReadOnlyProbe): Promise<readonly Inspection[]>;
+  /** Must inspect fresh state; do not return a previously cached inspection. */
+  revalidate(expected: InstallFingerprint, probe: ReadOnlyProbe): Promise<Inspection>;
+  /** Return data only. Only verified installed inspections can reach this method. */
+  plan(evidence: InstallEvidence, inspection: InstalledInspection): RemovalPlan;
+}
+
+export function sameIdentity(a: InstallIdentity, b: InstallIdentity): boolean {
+  return a.manager === b.manager && a.scope === b.scope && a.normalizedName === b.normalizedName;
+}
+
+export function sameFingerprint(a: InstallFingerprint, b: InstallFingerprint): boolean {
+  return sameIdentity(a, b) && a.executable === b.executable && a.location === b.location
+    && a.version === b.version && a.immutableId === b.immutableId;
+}
+
+export function planRemoval(manager: Pick<Manager, "id" | "plan">, evidence: InstallEvidence, inspection: Inspection): RemovalPlan {
+  if (inspection.status !== "installed") {
+    return { kind: "manual", reason: inspection.status === "unknown" ? inspection.reason : "Item is absent" };
+  }
+  if (!evidence.identity || evidence.manager !== manager.id || evidence.identity.manager !== manager.id
+    || !sameIdentity(evidence.identity, inspection.fingerprint)) {
+    return { kind: "manual", reason: "Installation identity is not verified" };
+  }
+  if (evidence.manualOnly || evidence.command.context.sudo || evidence.uncertainty.length || evidence.command.uncertainty.length) {
+    return { kind: "manual", reason: "Evidence requires manual review" };
+  }
+  return manager.plan(evidence, inspection);
+}
