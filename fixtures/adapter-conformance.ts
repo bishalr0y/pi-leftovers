@@ -52,7 +52,24 @@ function ok(result: CurrentInventory): Extract<CurrentInventory, { status: "ok" 
 }
 
 export function adapterConformance({ adapter, matching, rejected, installed, fixture }: ConformanceCase): void {
+  // Report-only adapters (no probe definitions) must never probe, report presence, or plan argv.
+  const reportOnly = adapter.probeDefinitions().length === 0;
   describe(`${adapter.id} adapter conformance`, () => {
+    if (reportOnly) {
+      it("report-only: never probes, never claims presence or absence, never plans argv, has no executor", async () => {
+        assert.equal(adapter.createExecutor, undefined);
+        const { probe, calls } = recorder(() => assert.fail("report-only adapter probed"));
+        const result = ok(await adapter.inspectCurrent(installed, probe));
+        assert.deepEqual(result.inspections.map(({ status }) => status), installed.map(() => "unknown"));
+        const fingerprint = { manager: adapter.id, scope: result.scope, normalizedName: installed[0], executable: "/x", location: "/x", version: null };
+        assert.equal((await adapter.revalidate(fingerprint, probe)).status, "unknown");
+        for (const command of matching) for (const evidence of detectAll(adapter, command)) {
+          assert.equal(evidence.manualOnly, true, "report-only evidence must be manual-only");
+          assert.equal(adapter.plan(evidence, { status: "installed", fingerprint, installedAt: null }).kind, "manual");
+        }
+        assert.equal(calls.length, 0);
+      });
+    }
     it("has a stable id and a positive integer detector cache version", () => {
       assert.match(adapter.id, /^[a-z][a-z0-9-]{0,31}$/);
       assert.ok(Number.isSafeInteger(adapter.detectorVersion) && adapter.detectorVersion >= 1);
@@ -87,7 +104,7 @@ export function adapterConformance({ adapter, matching, rejected, installed, fix
       }
     });
 
-    it("inspects every name in one batch per scope", async () => {
+    it("inspects every name in one batch per scope", { skip: reportOnly && "report-only adapter" }, async () => {
       const data = await fixture();
       try {
         const one = recorder(data.respond);
@@ -113,7 +130,7 @@ export function adapterConformance({ adapter, matching, rejected, installed, fix
       }
     });
 
-    it("revalidation probes fresh state on every call", async () => {
+    it("revalidation probes fresh state on every call", { skip: reportOnly && "report-only adapter" }, async () => {
       const data = await fixture();
       try {
         const batch = ok(await adapter.inspectCurrent(installed, recorder(data.respond).probe));
@@ -131,7 +148,7 @@ export function adapterConformance({ adapter, matching, rejected, installed, fix
       } finally { await data.cleanup?.(); }
     });
 
-    it("uncertain evidence stays manual and argv plans depend only on the verified fingerprint", async () => {
+    it("uncertain evidence stays manual and argv plans depend only on the verified fingerprint", { skip: reportOnly && "report-only adapter" }, async () => {
       const data = await fixture();
       try {
         const batch = ok(await adapter.inspectCurrent(installed, recorder(data.respond).probe));
