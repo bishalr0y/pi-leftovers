@@ -48,10 +48,23 @@ High | npm cowsay@1.6.0 | /home/me/.npm-global | --home-me-app-- | 2025-01-03T00
 Sample review dialog:
 
 ```text
-Leftovers 1/2: High | npm cowsay@1.6.0 | /home/me/.npm-global | --home-me-app-- | 2025-01-03T00:00:00.000Z
-Source (redacted excerpt): npm install --global cowsay@1.6.0
-Observed mtime is within 30 minutes of the recorded command. Directory mtime is a weak signal, not proof of ownership.
-Exact action (argv, no shell): /usr/local/lib/node_modules/npm/bin/npm-cli.js --global --offline --ignore-scripts ... --prefix=/home/me/.npm-global uninstall -- cowsay
+Leftovers 1 of 2 — npm cowsay@1.6.0
+
+Confidence: High — install time is close to the recorded command (not proof of ownership)
+Installed at: /home/me/.npm-global
+Found in: --home-me-app--
+When: 2025-01-03T00:00:00.000Z
+
+What the agent ran:
+  npm install --global cowsay@1.6.0
+
+Why this rating:
+  Observed mtime is within 30 minutes of the recorded command. Directory mtime is a weak signal, not proof of ownership.
+
+If you choose Remove, this exact command will run (no shell):
+  /usr/local/lib/node_modules/npm/bin/npm-cli.js --global --offline --ignore-scripts ... uninstall -- cowsay
+
+Skip leaves it. Keep hides it until you unkeep. Stop ends the review.
 → Skip for now
   Keep
   Remove

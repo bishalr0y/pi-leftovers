@@ -111,9 +111,11 @@ test("newest first, safe Enter skips, explicit Remove only, then Escape stops", 
   assert.deepEqual(review.prepared, ["newest", "second", "older"]);
   assert.deepEqual(review.executions.map(({ fingerprint }) => fingerprint.normalizedName), ["second"]);
   assert.equal(tui.prompts[0].options[0], "Skip for now");
-  assert.match(tui.prompts[1].title, /High.*second@1\.2\.3.*fixture-project/);
-  assert.match(tui.prompts[1].title, /Source \(redacted excerpt\): npm install --global second@1\.2\.3/);
-  assert.match(tui.prompts[1].title, /Exact action \(argv, no shell\): .*'--prefix=\/fixture\/with space' uninstall -- second/);
+  assert.match(tui.prompts[1].title, /Leftovers 2 of 4 — npm second@1\.2\.3/);
+  assert.match(tui.prompts[1].title, /Found in: fixture-project/);
+  assert.match(tui.prompts[1].title, /What the agent ran:\n  npm install --global second@1\.2\.3/);
+  assert.match(tui.prompts[1].title, /If you choose Remove, this exact command will run \(no shell\):\n  .*'--prefix=\/fixture\/with space' uninstall -- second/);
+  assert.match(tui.prompts[1].title, /Skip leaves it\. Keep hides it until you unkeep/);
   assert.doesNotMatch(JSON.stringify(tui.prompts), /private-env|private-comment|NONSCOPE|\\u001b/);
   assert.match(tui.notifications.at(-1)!, /Review stopped: 1 removed, 0 kept, 1 skipped, 0 failed, 0 unverified/);
 });
@@ -132,7 +134,7 @@ test("stale, ambiguous or sudo evidence gets guidance instead of Remove", async 
   assert.deepEqual(review.prepared, []);
   assert.deepEqual(review.executions, []);
   assert.ok(tui.prompts.every(({ options }) => !options.includes("Remove")));
-  assert.match(tui.prompts[0].title, /source is unavailable, changed, or ambiguous/);
+  assert.match(tui.prompts[0].title, /recorded command could not be re-read/);
   assert.match(tui.prompts[1].title, /sudo npm install/);
   assert.match(tui.prompts[2].title, /@<selector redacted>/);
   assert.doesNotMatch(tui.prompts[2].title, /private-registry-token/);

@@ -1,6 +1,6 @@
 {
   "name": "pi-leftovers",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Scan historical Pi sessions. Review leftover host installs. Remove one at a time.",
   "type": "module",
   "license": "MIT",
@@ -8,14 +8,25 @@
     "type": "git",
     "url": "git+https://github.com/bishalr0y/pi-leftovers.git"
   },
-  "keywords": ["pi-package"],
-  "files": ["src/", "assets/hero.gif", "assets/hero.png"],
-  "os": ["linux", "darwin"],
+  "keywords": [
+    "pi-package"
+  ],
+  "files": [
+    "src/",
+    "assets/hero.gif",
+    "assets/hero.png"
+  ],
+  "os": [
+    "linux",
+    "darwin"
+  ],
   "engines": {
     "node": ">=22.19.0"
   },
   "pi": {
-    "extensions": ["./src/index.ts"]
+    "extensions": [
+      "./src/index.ts"
+    ]
   },
   "scripts": {
     "typecheck": "tsc --noEmit",

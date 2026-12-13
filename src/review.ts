@@ -1,7 +1,7 @@
 import type { ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { planRemoval, sameIdentity, type InstallEvidence, type InstallFingerprint, type InstallIdentity } from "./contracts.ts";
 import { projectEvidenceSelector, readEvidenceCall } from "./evidence-cache.ts";
-import { candidateHeader, displayText, type LeftoversList } from "./list.ts";
+import { displayText, type LeftoversList } from "./list.ts";
 import { managerAdapters } from "./managers/index.ts";
 import type { ManagerAdapter, ReviewExecutor } from "./managers/types.ts";
 import type { ApprovedPlan, RemovalProposal } from "./removal.ts";
@@ -37,6 +37,71 @@ function resolveEvidence(item: Candidate, call: Awaited<ReturnType<typeof readEv
       && evidence.command.context.sudo === source.sudo && flags.join() === [...source.uncertainty].sort().join();
   });
   return matching.length === 1 ? { ...matching[0], identity: item.identity } : undefined;
+}
+
+function packageSpec(candidate: Candidate): string {
+  const version = candidate.inspection?.status === "installed" ? candidate.inspection.fingerprint.version : candidate.evidence.requestedVersion;
+  const name = displayText(candidate.evidence.normalizedName);
+  return version ? `${name}@${displayText(version)}` : `${name} (version unknown)`;
+}
+
+function when(timestamp: number): string {
+  const date = new Date(timestamp);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : "date unknown";
+}
+
+/** Labeled TUI card: one fact per line so a wrapping select dialog stays readable. */
+export function formatReviewPrompt(
+  candidate: Candidate,
+  index: number,
+  total: number,
+  {
+    source, action, actionKind, manualCommand, sourceUnavailable = false,
+  }: {
+    readonly source?: string;
+    readonly action?: string;
+    readonly actionKind?: "file" | "argv";
+    readonly manualCommand?: string;
+    readonly sourceUnavailable?: boolean;
+  },
+): string {
+  const labels: Record<Candidate["confidence"], string> = {
+    high: "High — install time is close to the recorded command (not proof of ownership)",
+    medium: "Medium — install time is within a day of the recorded command (not proof of ownership)",
+    unknown: "Unknown — the current install could not be checked",
+    gone: "Gone — not installed now",
+    "probably-yours": "Probably yours — the timestamps do not line up; hidden unless you run /leftovers all",
+  };
+  const extra = candidate.removal.reasons.filter((reason) => reason !== candidate.reason).map(displayText);
+  const next = action
+    ? [
+      actionKind === "file" ? "If you choose Remove, this verified file will be deleted (no shell):" : "If you choose Remove, this exact command will run (no shell):",
+      `  ${action}`,
+    ]
+    : manualCommand
+      ? ["This tool will not run a removal. Copy only after you review:", `  ${displayText(manualCommand)}`]
+      : [sourceUnavailable
+        ? "Manual review only; the recorded command could not be re-read. Re-scan before acting."
+        : "Manual review only; verify the install in its current scope before acting."];
+  return [
+    `Leftovers ${index} of ${total} — ${displayText(candidate.evidence.manager)} ${packageSpec(candidate)}`,
+    "",
+    `Confidence: ${labels[candidate.confidence]}`,
+    `Installed at: ${displayText(candidate.identity?.scope ?? "scope unknown")}`,
+    `Found in: ${displayText(candidate.evidence.source.project ?? "project unknown")}`,
+    `When: ${when(candidate.evidence.source.timestamp)}`,
+    "",
+    "What the agent ran:",
+    sourceUnavailable || !source ? "  (unavailable or changed)" : `  ${source}`,
+    "",
+    "Why this rating:",
+    `  ${displayText(candidate.reason)}`,
+    ...extra.map((reason) => `  ${reason}`),
+    "",
+    ...next,
+    "",
+    "Skip leaves it. Keep hides it until you unkeep. Stop ends the review.",
+  ].join("\n");
 }
 
 function actionDisplay({ plan }: RemovalProposal<ApprovedPlan>): string | undefined {
@@ -99,17 +164,11 @@ export async function reviewLeftovers(report: LeftoversList, ui: ReviewUI, {
     if (raw?.identity) choices.push(keep);
     if (action) choices.push(remove);
     choices.push(stop);
-    const guidance = raw ? "Manual review only; verify the install in its current scope before acting."
-      : "Manual review only; the source is unavailable, changed, or ambiguous. Re-scan before acting.";
-    const details = [
-      `Leftovers ${index + 1}/${visible.length}: ${candidateHeader(candidate)}`,
-      raw && adapter ? `Source (redacted excerpt): ${displayText(adapter.describeSource(raw, candidate.evidence.source.selector))}` : "Source: unavailable or changed",
-      displayText(candidate.reason),
-      ...candidate.removal.reasons.filter((reason) => reason !== candidate.reason).map(displayText),
-      action ? `Exact action (${proposal?.plan.kind === "file" ? "isolated filesystem target" : "argv, no shell"}): ${action}`
-        : manualCommand ? `Manual command (copy only after review): ${displayText(manualCommand)}` : guidance,
-    ];
-    const choice = await ui.select(details.join("\n"), choices, { signal, blockedKind: action ? "permission" : "question" });
+    const choice = await ui.select(formatReviewPrompt(candidate, index + 1, visible.length, {
+      source: raw && adapter ? displayText(adapter.describeSource(raw, candidate.evidence.source.selector)) : undefined,
+      action, actionKind: proposal?.plan.kind === "file" ? "file" : action ? "argv" : undefined,
+      manualCommand, sourceUnavailable: !raw,
+    }), choices, { signal, blockedKind: action ? "permission" : "question" });
     if (signal?.aborted || choice === undefined || choice === stop) { stopped = true; break; }
     if (choice === keep && raw?.identity) {
       try {

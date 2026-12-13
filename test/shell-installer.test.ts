@@ -84,7 +84,7 @@ test("listed and reviewed as unknown with investigation guidance: no probe, repl
   }, { state: createDecisionStore({ agentDir }), registry });
   assert.equal(prompts.length, 1);
   assert.deepEqual(prompts[0].options, ["Skip for now", "Keep", "Stop"]);
-  assert.match(prompts[0].title, /Source \(redacted excerpt\): curl https:\/\/get\.example\.dev\/dl\/<redacted>\/install\.sh .*\| sudo bash/);
+  assert.match(prompts[0].title, /What the agent ran:\n  curl https:\/\/get\.example\.dev\/dl\/<redacted>\/install\.sh .*\| sudo bash/);
   assert.match(prompts[0].title, /Manual review only/);
 
   const cacheDir = join(agentDir, "leftovers", "cache");

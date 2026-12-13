@@ -188,7 +188,7 @@ describe("npm cleanup loop in isolation", { skip }, () => {
         return "Remove";
       }
       if (name === target) {
-        assert.match(title, /Exact action \(argv, no shell\): .*--offline --ignore-scripts .*uninstall -- leftovers-fixture-a$/m);
+        assert.match(title, /If you choose Remove, this exact command will run \(no shell\):\n  .*--offline --ignore-scripts .*uninstall -- leftovers-fixture-a$/m);
         return "Remove";
       }
       if (name === "leftovers-fixture-sudo") {
@@ -219,7 +219,7 @@ describe("npm cleanup loop in isolation", { skip }, () => {
     const titles: string[] = [];
     const all = command("tui", (title, options) => { titles.push(title); return options[0]; });
     await all.run("all");
-    assert.ok(titles.some((title) => /Probably yours \| npm leftovers-fixture-old@1\.0\.0/.test(title)));
+    assert.ok(titles.some((title) => /leftovers-fixture-old@1\.0\.0/.test(title) && /Confidence: Probably yours/.test(title)));
     const changed = titles.find((title) => title.includes("leftovers-fixture-changed"));
     assert.match(changed ?? "", /not proof of ownership/);
     const rescan = command("print");

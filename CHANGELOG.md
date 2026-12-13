@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.1] - 2026-12-13
+
+### Changed
+
+- TUI review card is labeled lines (package, confidence, install path, session command, and the exact Remove action) instead of one pipe-separated blob.
+
 ## [0.1.0] - 2026-12-13
 
 ### Added
