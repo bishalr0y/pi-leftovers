@@ -27,4 +27,7 @@ jobs:
           package-manager-cache: false
       - run: npm ci
       - run: npm run check
+        env:
+          # Fail instead of skipping the real-npm cleanup loop if npm is missing.
+          LEFTOVERS_INTEGRATION_REQUIRED: '1'
       - run: npm pack --dry-run
