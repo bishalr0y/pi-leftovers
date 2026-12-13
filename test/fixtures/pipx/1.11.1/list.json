@@ -1,0 +1,163 @@
+{
+    "pipx_spec_version": "0.1",
+    "venvs": {
+        "cowsay": {
+            "metadata": {
+                "injected_packages": {
+                    "pycowsay": {
+                        "app_paths": [
+                            {
+                                "__Path__": "/fixture/pipx-home/venvs/cowsay/bin/pycowsay",
+                                "__type__": "Path"
+                            }
+                        ],
+                        "app_paths_of_dependencies": {},
+                        "apps": [
+                            "pycowsay"
+                        ],
+                        "apps_of_dependencies": [],
+                        "include_apps": false,
+                        "include_dependencies": false,
+                        "man_pages": [
+                            "man6/pycowsay.6"
+                        ],
+                        "man_pages_of_dependencies": [],
+                        "man_paths": [
+                            {
+                                "__Path__": "/fixture/pipx-home/venvs/cowsay/share/man/man6/pycowsay.6",
+                                "__type__": "Path"
+                            }
+                        ],
+                        "man_paths_of_dependencies": {},
+                        "package": "pycowsay",
+                        "package_or_url": "pycowsay",
+                        "package_version": "0.0.0.2",
+                        "pinned": false,
+                        "pip_args": [],
+                        "suffix": ""
+                    }
+                },
+                "main_package": {
+                    "app_paths": [
+                        {
+                            "__Path__": "/fixture/pipx-home/venvs/cowsay/bin/cowsay",
+                            "__type__": "Path"
+                        }
+                    ],
+                    "app_paths_of_dependencies": {},
+                    "apps": [
+                        "cowsay"
+                    ],
+                    "apps_of_dependencies": [],
+                    "include_apps": true,
+                    "include_dependencies": false,
+                    "man_pages": [],
+                    "man_pages_of_dependencies": [],
+                    "man_paths": [],
+                    "man_paths_of_dependencies": {},
+                    "package": "cowsay",
+                    "package_or_url": "cowsay",
+                    "package_version": "6.1",
+                    "pinned": false,
+                    "pip_args": [],
+                    "suffix": ""
+                },
+                "pipx_metadata_version": "0.5",
+                "python_version": "Python 3.9.6",
+                "source_interpreter": {
+                    "__Path__": "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/bin/python3.9",
+                    "__type__": "Path"
+                },
+                "venv_args": []
+            }
+        },
+        "pycowsay": {
+            "metadata": {
+                "injected_packages": {},
+                "main_package": {
+                    "app_paths": [
+                        {
+                            "__Path__": "/fixture/pipx-home/venvs/pycowsay/bin/pycowsay",
+                            "__type__": "Path"
+                        }
+                    ],
+                    "app_paths_of_dependencies": {},
+                    "apps": [
+                        "pycowsay"
+                    ],
+                    "apps_of_dependencies": [],
+                    "include_apps": true,
+                    "include_dependencies": false,
+                    "man_pages": [
+                        "man6/pycowsay.6"
+                    ],
+                    "man_pages_of_dependencies": [],
+                    "man_paths": [
+                        {
+                            "__Path__": "/fixture/pipx-home/venvs/pycowsay/share/man/man6/pycowsay.6",
+                            "__type__": "Path"
+                        }
+                    ],
+                    "man_paths_of_dependencies": {},
+                    "package": "pycowsay",
+                    "package_or_url": "pycowsay",
+                    "package_version": "0.0.0.2",
+                    "pinned": false,
+                    "pip_args": [],
+                    "suffix": ""
+                },
+                "pipx_metadata_version": "0.5",
+                "python_version": "Python 3.9.6",
+                "source_interpreter": {
+                    "__Path__": "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/bin/python3.9",
+                    "__type__": "Path"
+                },
+                "venv_args": []
+            }
+        },
+        "pycowsay@2": {
+            "metadata": {
+                "injected_packages": {},
+                "main_package": {
+                    "app_paths": [
+                        {
+                            "__Path__": "/fixture/pipx-home/venvs/pycowsay@2/bin/pycowsay",
+                            "__type__": "Path"
+                        }
+                    ],
+                    "app_paths_of_dependencies": {},
+                    "apps": [
+                        "pycowsay"
+                    ],
+                    "apps_of_dependencies": [],
+                    "include_apps": true,
+                    "include_dependencies": false,
+                    "man_pages": [
+                        "man6/pycowsay.6"
+                    ],
+                    "man_pages_of_dependencies": [],
+                    "man_paths": [
+                        {
+                            "__Path__": "/fixture/pipx-home/venvs/pycowsay@2/share/man/man6/pycowsay.6",
+                            "__type__": "Path"
+                        }
+                    ],
+                    "man_paths_of_dependencies": {},
+                    "package": "pycowsay",
+                    "package_or_url": "pycowsay",
+                    "package_version": "0.0.0.2",
+                    "pinned": false,
+                    "pip_args": [],
+                    "suffix": "@2"
+                },
+                "pipx_metadata_version": "0.5",
+                "python_version": "Python 3.9.6",
+                "source_interpreter": {
+                    "__Path__": "/Library/Developer/CommandLineTools/Library/Frameworks/Python3.framework/Versions/3.9/bin/python3.9",
+                    "__type__": "Path"
+                },
+                "venv_args": []
+            }
+        }
+    }
+}

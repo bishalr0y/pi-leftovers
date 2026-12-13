@@ -8,6 +8,7 @@ import { dockerAdapter } from "./docker.ts";
 import { goAdapter } from "./go.ts";
 import { npmAdapter } from "./npm.ts";
 import { pipAdapter } from "./pip.ts";
+import { pipxAdapter } from "./pipx.ts";
 import { playwrightAdapter } from "./playwright.ts";
 import { shellInstallerAdapter } from "./shell-installer.ts";
 import type { ManagerAdapter } from "./types.ts";
@@ -20,6 +21,7 @@ export const managerAdapters: readonly ManagerAdapter[] = [
   goAdapter,
   npmAdapter,
   pipAdapter,
+  pipxAdapter,
   playwrightAdapter,
   shellInstallerAdapter,
 ];
