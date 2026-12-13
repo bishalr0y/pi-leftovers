@@ -28,6 +28,7 @@ const scopeKeys = new Set([
   "VIRTUAL_ENV", "PIP_TARGET", "PIP_PREFIX", "PIP_CONFIG_FILE", "UV_PROJECT_ENVIRONMENT", "UV_TOOL_DIR",
   "PIPX_HOME", "CARGO_HOME", "CARGO_INSTALL_ROOT", "GOBIN", "GOPATH", "HOMEBREW_PREFIX",
   "PLAYWRIGHT_BROWSERS_PATH", "DOCKER_HOST", "DOCKER_CONTEXT",
+  "PIPX_BIN_DIR", "PIPX_MAN_DIR",
 ]);
 // These can change the meaning of argv or cd. Their values are not needed.
 const opaqueScopeKeys = new Set(["PATH", "CDPATH", "BASH_ENV", "ENV", "LD_PRELOAD", "DYLD_INSERT_LIBRARIES", "NODE_OPTIONS", "PYTHONPATH", "IFS"]);
