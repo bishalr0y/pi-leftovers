@@ -37,8 +37,12 @@ jobs:
             echo "Tag $GITHUB_REF_NAME does not match package.json $version" >&2
             exit 1
           fi
-      # Trusted publishing needs npm 11.5.1 or newer; install after tests.
-      - run: npm install -g npm@latest
+      # Trusted publishing needs npm ≥ 11.5.1. npm@latest (12) refuses Node 22.19.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
       - run: npm publish --access public --ignore-scripts
 
   github-release:
