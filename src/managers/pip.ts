@@ -40,7 +40,7 @@ function pipArgv(command: ParsedCommand): readonly string[] | undefined {
   return undefined;
 }
 
-function parseSpecifier(raw: string): { name: string; normalizedName: string; requestedVersion?: string } | undefined {
+export function parseSpecifier(raw: string): { name: string; normalizedName: string; requestedVersion?: string } | undefined {
   if (!raw || raw.startsWith("-") || raw.includes("/") || raw.includes("\\") || raw.includes(":") || raw.includes("@")
     || /\.(?:whl|zip|tgz|tar\.gz)$/i.test(raw)) return undefined;
   const match = /^([A-Za-z0-9][A-Za-z0-9._-]*)(?:\[([A-Za-z0-9._-]+(?:,[A-Za-z0-9._-]+)*)\])?\s*(.*)$/.exec(raw);

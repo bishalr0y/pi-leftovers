@@ -12,6 +12,7 @@ import { pipxAdapter } from "./pipx.ts";
 import { playwrightAdapter } from "./playwright.ts";
 import { shellInstallerAdapter } from "./shell-installer.ts";
 import { uvAdapter } from "./uv.ts";
+import { uvPipAdapter } from "./uv-pip.ts";
 import type { ManagerAdapter } from "./types.ts";
 
 export const managerAdapters: readonly ManagerAdapter[] = [
@@ -26,4 +27,5 @@ export const managerAdapters: readonly ManagerAdapter[] = [
   playwrightAdapter,
   shellInstallerAdapter,
   uvAdapter,
+  uvPipAdapter,
 ];
