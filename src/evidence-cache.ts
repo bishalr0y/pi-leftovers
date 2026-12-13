@@ -3,8 +3,6 @@ import { constants, type Stats } from "node:fs";
 import { lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Manager, ShellCall, Uncertainty } from "./contracts.ts";
-import { isNpmPackageName } from "./npm-spec.ts";
-import { detectNpm } from "./npm.ts";
 import { discoverSessions, readSession, type SessionDiagnostic, type SessionFile } from "./sessions.ts";
 import { parseShellCall } from "./split.ts";
 
@@ -56,14 +54,11 @@ export interface EvidenceDetector extends Pick<Manager, "id" | "detect"> {
   readonly isCacheableName: (name: string) => boolean;
 }
 
-export const npmEvidenceDetector: EvidenceDetector = {
-  id: "npm", version: 1, detect: detectNpm, isCacheableName: isNpmPackageName,
-};
-
 export interface EvidenceScanOptions {
   readonly agentDir?: string;
   readonly sessionsRoot?: string;
-  readonly detectors?: readonly EvidenceDetector[];
+  /** Usually derived from the manager registry; see src/managers/index.ts. */
+  readonly detectors: readonly EvidenceDetector[];
   readonly onDiagnostic?: (diagnostic: SessionDiagnostic) => void;
   readonly signal?: AbortSignal;
   /** Existing cache files can still be read; never create directories or entries. */
@@ -208,8 +203,8 @@ function extract(calls: readonly ShellCall[], detectors: Map<string, EvidenceDet
 }
 
 /** Discover and extract only; no inventory calls, decision reads, or command execution. */
-export async function scanEvidence({ agentDir, sessionsRoot, detectors = [npmEvidenceDetector], onDiagnostic,
-  signal, readOnly = false, read = readSession }: EvidenceScanOptions = {}): Promise<EvidenceScan> {
+export async function scanEvidence({ agentDir, sessionsRoot, detectors, onDiagnostic,
+  signal, readOnly = false, read = readSession }: EvidenceScanOptions): Promise<EvidenceScan> {
   signal?.throwIfAborted();
   const active = new Map<string, EvidenceDetector>();
   for (const detector of [...detectors].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {

@@ -4,7 +4,8 @@ import { appendFile, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, sym
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test, type TestContext } from "node:test";
-import { npmEvidenceDetector, readEvidenceCall, scanEvidence } from "../src/evidence-cache.ts";
+import { readEvidenceCall, scanEvidence } from "../src/evidence-cache.ts";
+import { npmEvidenceDetector } from "../src/managers/npm.ts";
 import { readSession } from "../src/sessions.ts";
 
 const timestamp = "2025-01-03T00:00:00.000Z";
@@ -40,7 +41,7 @@ test("100-session cold/warm scan, append, truncation, deletion, corrupt cache, a
     maxInFlight = Math.max(maxInFlight, ++inFlight);
     try { return await readSession(file, report); } finally { inFlight--; }
   };
-  const scan = () => scanEvidence({ agentDir, read });
+  const scan = () => scanEvidence({ detectors: [npmEvidenceDetector], agentDir, read });
   const cold = await scan();
   assert.deepEqual([cold.sessions, cold.sessionReads, cold.cacheHits, cold.evidence.length, reads], [100, 100, 0, 100, 100]);
   assert.ok(maxInFlight > 1 && maxInFlight <= 4);
@@ -98,7 +99,7 @@ test("only private projected evidence is stored, with a reference to hydrate ori
     call("private-call-id", command), result("private-call-id", "private-raw-tool-output"),
     call("two", `npm i -g ${fakeToken}`), result("two")));
 
-  const { evidence } = await scanEvidence({ agentDir });
+  const { evidence } = await scanEvidence({ detectors: [npmEvidenceDetector], agentDir });
   assert.deepEqual(evidence.map(({ normalizedName, selector, manualOnly }) => [normalizedName, selector, manualOnly]),
     [["safe", { exact: "1.2.3" }, false], ["another", "redacted", true]]);
   assert.equal(evidence[0].project, "--fixture-project--");
@@ -120,21 +121,21 @@ test("a changing snapshot is dropped and an unpaired call cannot poison the next
   const { agentDir, project, cache } = await fixture(t);
   const path = join(project, "one.jsonl");
   await writeFile(path, jsonl(header("one"), call("first", "npm i -g first"), result("first")));
-  const changed = await scanEvidence({ agentDir, async read(file, report) {
+  const changed = await scanEvidence({ detectors: [npmEvidenceDetector], agentDir, async read(file, report) {
     const calls = await readSession(file, report);
     await appendFile(path, jsonl(call("second", "npm i -g second")));
     return calls;
   } });
   assert.deepEqual([changed.evidence.length, changed.unstableSessions], [0, 1]);
   assert.deepEqual(await readdir(cache), []);
-  const incomplete = await scanEvidence({ agentDir });
+  const incomplete = await scanEvidence({ detectors: [npmEvidenceDetector], agentDir });
   assert.deepEqual(incomplete.evidence.map(({ normalizedName }) => normalizedName), ["first"]);
   assert.equal(incomplete.unstableSessions, 1);
   assert.deepEqual(await readdir(cache), []);
   await appendFile(path, jsonl(result("second")));
-  const completed = await scanEvidence({ agentDir });
+  const completed = await scanEvidence({ detectors: [npmEvidenceDetector], agentDir });
   assert.deepEqual(completed.evidence.map(({ normalizedName }) => normalizedName), ["first", "second"]);
-  assert.equal((await scanEvidence({ agentDir })).sessionReads, 0);
+  assert.equal((await scanEvidence({ detectors: [npmEvidenceDetector], agentDir })).sessionReads, 0);
 });
 
 test("cache directory and cache-file symlinks never write the target", async (t) => {
@@ -147,12 +148,12 @@ test("cache directory and cache-file symlinks never write the target", async (t)
   await writeFile(sentinel, "unchanged");
   await mkdir(leftovers, { mode: 0o700 });
   await symlink(outside, cache, "dir");
-  assert.equal((await scanEvidence({ agentDir })).evidence.length, 1);
+  assert.equal((await scanEvidence({ detectors: [npmEvidenceDetector], agentDir })).evidence.length, 1);
   assert.deepEqual(await readdir(outside), ["sentinel"]);
   await rm(cache);
   await mkdir(cache, { mode: 0o700 });
   await symlink(sentinel, cacheFile(path));
-  assert.equal((await scanEvidence({ agentDir })).sessionReads, 1);
+  assert.equal((await scanEvidence({ detectors: [npmEvidenceDetector], agentDir })).sessionReads, 1);
   assert.equal((await lstat(cacheFile(path))).isFile(), true);
   assert.equal(await readFile(sentinel, "utf8"), "unchanged");
 });

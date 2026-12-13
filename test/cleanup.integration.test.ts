@@ -10,12 +10,12 @@ import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 import { registerLeftovers } from "../src/command.ts";
-import { npmEvidenceDetector } from "../src/evidence-cache.ts";
 import piLeftovers from "../src/index.ts";
-import { localNpmRuntime, scanLeftovers, type ListingManager } from "../src/list.ts";
+import { scanLeftovers } from "../src/list.ts";
+import { localNpmRuntime, npmAdapter } from "../src/managers/npm.ts";
+import type { ManagerAdapter } from "../src/managers/types.ts";
 import { createNpmManager } from "../src/npm-inventory.ts";
 import { npmProbeDefinitions } from "../src/npm-probes.ts";
-import { createInventoryProbe } from "../src/probes.ts";
 import { createDecisionStore, decisionSessionReference } from "../src/state.ts";
 
 const guard = fileURLToPath(new URL("../fixtures/network-guard.mjs", import.meta.url));
@@ -60,10 +60,10 @@ describe("npm cleanup loop in isolation", { skip }, () => {
   const modules = (prefix: string) => join(prefix, "lib", "node_modules");
   const installed = async (prefix: string) => (await readdir(modules(prefix))).filter((name) => name.startsWith("leftovers-")).sort();
 
-  const registry = (): ListingManager[] => {
-    const probe = createInventoryProbe({ ...runtime!, definitions: npmProbeDefinitions([p1]) });
+  // Production scans the default prefix of this Node install; here the scope is the disposable prefix.
+  const registry = (): ManagerAdapter[] => {
     const manager = createNpmManager();
-    return [{ detector: npmEvidenceDetector, async inspectCurrent(targets) {
+    return [{ ...npmAdapter, probeDefinitions: () => npmProbeDefinitions([p1]), async inspectCurrent(targets, probe) {
       const inspections = await manager.inspect(targets.map((normalizedName) => ({ manager: "npm", scope: p1, normalizedName })), probe);
       return { status: "ok", scope: p1, inspections };
     } }];
@@ -77,7 +77,7 @@ describe("npm cleanup loop in isolation", { skip }, () => {
     const state = createDecisionStore({ agentDir });
     registerLeftovers({ registerCommand: (_name, spec) => { handler = spec.handler; } }, {
       state, stderr: (text) => { stderr.push(text); },
-      list: (options) => scanLeftovers({ ...options, agentDir, registry: registry() }),
+      registry: registry(), list: (options) => scanLeftovers({ ...options, agentDir, registry: registry() }),
     });
     const ui = {
       async select(title: string, options: string[]) {

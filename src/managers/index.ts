@@ -1,0 +1,9 @@
+// Static manager registry. Add exactly one import and one entry per adapter,
+// both sorted by id, so parallel adapter PRs only touch adjacent lines.
+// See docs/adding-a-manager.md.
+import { npmAdapter } from "./npm.ts";
+import type { ManagerAdapter } from "./types.ts";
+
+export const managerAdapters: readonly ManagerAdapter[] = [
+  npmAdapter,
+];
