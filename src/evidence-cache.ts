@@ -6,7 +6,7 @@ import type { Manager, ShellCall, Uncertainty } from "./contracts.ts";
 import { discoverSessions, readSession, type SessionDiagnostic, type SessionFile } from "./sessions.ts";
 import { parseShellCall } from "./split.ts";
 
-const schemaVersion = 1;
+const schemaVersion = 2;
 const maxCacheBytes = 1024 * 1024;
 const concurrency = 4;
 const uncertaintyValues = new Set<unknown>(["scope", "identity", "execution", "expansion"]);
@@ -128,7 +128,7 @@ async function prepareCache(agentDir: string, readOnly: boolean): Promise<string
 function cacheableName(value: unknown, detector: EvidenceDetector): value is string {
   // Namespace/package names are deliberately retained as evidence. Reject
   // common credential forms and long opaque runs even if valid name syntax.
-  return typeof value === "string" && value.length <= 214 && /^@?[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(value)
+  return typeof value === "string" && value.length <= 214 && /^@?[A-Za-z0-9._:-]+(?:\/[A-Za-z0-9._:-]+)*$/.test(value)
     && detector.isCacheableName(value)
     && !/(?:^|[@/._-])(?:github_pat_|gh[pousr]_|npm_|glpat[-_]|xox[baprs]-|sk[-_]|akia[0-9a-z])/i.test(value)
     && !/[A-Za-z0-9]{24}/.test(value);
