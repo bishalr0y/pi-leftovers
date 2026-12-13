@@ -57,6 +57,9 @@ export interface EvidenceScanOptions {
   readonly sessionsRoot?: string;
   readonly detectors?: readonly EvidenceDetector[];
   readonly onDiagnostic?: (diagnostic: SessionDiagnostic) => void;
+  readonly signal?: AbortSignal;
+  /** Existing cache files can still be read; never create directories or entries. */
+  readonly readOnly?: boolean;
   /** Overrides file reads for instrumentation; production uses the read-only reader. */
   readonly read?: typeof readSession;
 }
@@ -101,13 +104,15 @@ function isPrivate(stats: Stats): boolean {
   return (stats.mode & 0o077) === 0 && (process.getuid === undefined || stats.uid === process.getuid());
 }
 
-async function prepareCache(agentDir: string): Promise<string | undefined> {
+async function prepareCache(agentDir: string, readOnly: boolean): Promise<string | undefined> {
   try {
     let path = await realpath(agentDir);
     for (const name of ["leftovers", "cache"]) {
       path = join(path, name);
-      try { await mkdir(path, { mode: 0o700 }); }
-      catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+      if (!readOnly) {
+        try { await mkdir(path, { mode: 0o700 }); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
+      }
       const stats = await lstat(path);
       if (!stats.isDirectory() || !isPrivate(stats) || await realpath(path) !== path) return undefined;
     }
@@ -196,7 +201,9 @@ function extract(calls: readonly ShellCall[], detectors: Map<string, EvidenceDet
 }
 
 /** Discover and extract only; no inventory calls, decision reads, or command execution. */
-export async function scanEvidence({ agentDir, sessionsRoot, detectors = [npmEvidenceDetector], onDiagnostic, read = readSession }: EvidenceScanOptions = {}): Promise<EvidenceScan> {
+export async function scanEvidence({ agentDir, sessionsRoot, detectors = [npmEvidenceDetector], onDiagnostic,
+  signal, readOnly = false, read = readSession }: EvidenceScanOptions = {}): Promise<EvidenceScan> {
+  signal?.throwIfAborted();
   const active = new Map<string, EvidenceDetector>();
   for (const detector of [...detectors].sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0)) {
     if (!/^[a-z][a-z0-9-]{0,31}$/.test(detector.id) || !Number.isSafeInteger(detector.version) || detector.version < 1 || active.has(detector.id)) {
@@ -206,7 +213,8 @@ export async function scanEvidence({ agentDir, sessionsRoot, detectors = [npmEvi
   }
   const registry = digest(JSON.stringify([...active.values()].map(({ id, version }) => [id, version])));
   const agent = resolve(agentDir ?? (await import("@earendil-works/pi-coding-agent")).getAgentDir());
-  const cache = await prepareCache(agent);
+  signal?.throwIfAborted();
+  const cache = await prepareCache(agent, readOnly);
   const evidence: CachedEvidence[] = [];
   let sessions = 0;
   let cacheHits = 0;
@@ -219,6 +227,7 @@ export async function scanEvidence({ agentDir, sessionsRoot, detectors = [npmEvi
   }
 
   async function scanFile(file: SessionFile): Promise<CachedEvidence[]> {
+    signal?.throwIfAborted();
     const stamp = await getStamp(file);
     if (!stamp) {
       unstableSessions++;
@@ -228,37 +237,43 @@ export async function scanEvidence({ agentDir, sessionsRoot, detectors = [npmEvi
     const path = cache && join(cache, `${digest(file.path)}.json`);
     const cached = path ? await load(path, stamp, registry, active) : undefined;
     if (cached && equalStamp(await getStamp(file), stamp)) {
+      signal?.throwIfAborted();
       cacheHits++;
       return withReferences(file, stamp, cached);
     }
+    signal?.throwIfAborted();
     sessionReads++;
     let complete = true;
     const calls = await read(file, (diagnostic) => {
       if (diagnostic.code !== "unknown-entry") complete = false;
       onDiagnostic?.(diagnostic);
-    });
+    }, signal);
     if (!equalStamp(await getStamp(file), stamp)) {
       unstableSessions++;
       return [];
     }
+    signal?.throwIfAborted();
     const entries = extract(calls, active);
-    if (path && complete) await save(path, stamp, registry, entries);
+    if (path && complete && !readOnly) await save(path, stamp, registry, entries);
     if (!complete) unstableSessions++;
     return withReferences(file, stamp, entries);
   }
 
-  const jobs: Promise<CachedEvidence[]>[] = [];
+  const jobs: SessionFile[] = [];
   async function flush() {
-    for (const entries of await Promise.all(jobs.splice(0))) {
-      for (const item of entries) evidence.push(item);
+    for (const result of await Promise.allSettled(jobs.splice(0).map(scanFile))) {
+      if (result.status === "rejected") throw result.reason;
+      for (const item of result.value) evidence.push(item);
     }
   }
-  for await (const file of discoverSessions({ root: sessionsRoot ?? join(agent, "sessions"), onDiagnostic })) {
+  for await (const file of discoverSessions({ root: sessionsRoot ?? join(agent, "sessions"), onDiagnostic, signal })) {
+    signal?.throwIfAborted();
     sessions++;
-    jobs.push(scanFile(file));
+    jobs.push(file);
     if (jobs.length === concurrency) await flush();
   }
   await flush();
+  signal?.throwIfAborted();
   return { evidence, sessions, cacheHits, sessionReads, unstableSessions };
 }
 

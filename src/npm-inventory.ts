@@ -16,7 +16,7 @@ type Directory = { status: "directory"; stats: Stats } | { status: "missing" | "
 
 export interface NpmManager extends Manager {
   /** The scope is the current default prefix, not the historical install location. */
-  inspectCurrent(names: readonly string[], probe: ReadOnlyProbe): Promise<CurrentInventory>;
+  inspectCurrent(names: readonly string[], probe: ReadOnlyProbe, signal?: AbortSignal): Promise<CurrentInventory>;
 }
 
 const installedVersion = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
@@ -73,10 +73,11 @@ async function readManifest(location: string): Promise<ObjectRow | undefined> {
   }
 }
 
-async function readScope(probe: ReadOnlyProbe, prefix?: string, executable?: string): Promise<Scope | Unknown> {
+async function readScope(probe: ReadOnlyProbe, prefix?: string, executable?: string, signal?: AbortSignal): Promise<Scope | Unknown> {
+  signal?.throwIfAborted();
   if (prefix !== undefined && !isNpmLocalPath(prefix)) return unknown("Invalid npm prefix");
   const parameters = prefix === undefined ? [] : [prefix];
-  const reply = await probe.run({ id: "npm.root", parameters });
+  const reply = await probe.run({ id: "npm.root", parameters }, signal);
   if (reply.status === "unknown") return unknown(`npm root: ${reply.reason}`);
   const root = reply.stdout.trim();
   const detectedPrefix = dirname(dirname(root));
@@ -96,15 +97,16 @@ function reportsProblems(row: ObjectRow): boolean {
     || (row.problems !== undefined && (!Array.isArray(row.problems) || row.problems.length > 0));
 }
 
-async function readList(probe: ReadOnlyProbe, scope: Scope, name?: string): Promise<Map<string, ObjectRow> | Unknown> {
+async function readList(probe: ReadOnlyProbe, scope: Scope, name?: string, signal?: AbortSignal): Promise<Map<string, ObjectRow> | Unknown> {
+  signal?.throwIfAborted();
   const request = name === undefined ? { id: "npm.list", parameters: scope.parameters }
     : { id: "npm.package", parameters: [name, ...scope.parameters] };
-  let reply = await probe.run(request);
+  let reply = await probe.run(request, signal);
   // npm's targeted query can exit nonzero when there is no match. Confirm
   // absence with a complete list rather than interpreting that exit as absent.
   if (name !== undefined && reply.status === "unknown" && reply.reason === "failed"
     && (await packageDirectory(scope, name)).status === "missing") {
-    reply = await probe.run({ id: "npm.list", parameters: scope.parameters });
+    reply = await probe.run({ id: "npm.list", parameters: scope.parameters }, signal);
   }
   if (reply.status === "unknown") return unknown(`npm list: ${reply.reason}`);
   if (reply.executable !== scope.executable) return unknown("npm executable changed between probes");
@@ -154,12 +156,13 @@ function isNpmIdentity(identity: InstallIdentity): boolean {
   return identity.manager === "npm" && isNpmLocalPath(identity.scope) && isNpmPackageName(identity.normalizedName);
 }
 
-async function inspectScope(scope: Scope, identities: readonly InstallIdentity[], probe: ReadOnlyProbe): Promise<Inspection[]> {
+async function inspectScope(scope: Scope, identities: readonly InstallIdentity[], probe: ReadOnlyProbe, signal?: AbortSignal): Promise<Inspection[]> {
   if (!identities.length) return [];
-  const items = await readList(probe, scope);
+  const items = await readList(probe, scope, undefined, signal);
   if (!(items instanceof Map)) return identities.map((identity) => unverified(identity, items.reason));
   const inspections: Inspection[] = [];
   for (const identity of identities) {
+    signal?.throwIfAborted();
     inspections.push(isNpmIdentity(identity)
       ? await inspectItem(identity, scope, items) : unverified(identity, "Invalid npm identity"));
   }
@@ -170,11 +173,11 @@ export function createNpmManager(): NpmManager {
   return {
     id: "npm",
     detect: detectNpm,
-    async inspectCurrent(names, probe) {
-      const scope = await readScope(probe);
+    async inspectCurrent(names, probe, signal) {
+      const scope = await readScope(probe, undefined, undefined, signal);
       if ("status" in scope) return scope;
       const identities = names.map((normalizedName) => ({ manager: "npm", scope: scope.prefix, normalizedName }));
-      return { status: "ok", scope: scope.prefix, inspections: await inspectScope(scope, identities, probe) };
+      return { status: "ok", scope: scope.prefix, inspections: await inspectScope(scope, identities, probe, signal) };
     },
     async inspect(identities, probe) {
       const byScope = new Map<string, number[]>();
