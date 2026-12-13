@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.1.2] - 2026-12-13
+
+### Changed
+
+- TUI review uses the Pi theme: bold package name, colored confidence, italic install path, and a highlighted Remove command.
+
 ## [0.1.1] - 2026-12-13
 
 ### Changed
