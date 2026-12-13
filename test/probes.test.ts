@@ -70,13 +70,15 @@ test("uses a trusted executable and neutral cwd, with no inherited secrets or sh
 
 test("extraEnv is passed through, but cannot override PATH, HOME, or inherited secrets", async (t) => {
   const { trusted, executable, runner } = await fixture(t);
-  await executable(trusted, "probe", `printf '%s\\n' "$HOMEBREW_NO_AUTO_UPDATE" "$PATH" "\${PROBE_PRIVATE-unset}"`);
-  const response = await runner([definition("probe")], { extraEnv: { HOMEBREW_NO_AUTO_UPDATE: "1", PATH: "/tmp" } })
-    .run(request("fixture"));
+  await executable(trusted, "probe", `printf '%s\\n' "$HOMEBREW_NO_AUTO_UPDATE" "$DOCKER_HOST" "$PATH" "\${PROBE_PRIVATE-unset}"`);
+  const response = await runner([definition("probe")], {
+    extraEnv: { HOMEBREW_NO_AUTO_UPDATE: "1", DOCKER_HOST: "unix:///var/run/docker.sock", PATH: "/tmp" },
+  }).run(request("fixture"));
   assert.equal(response.status, "ok");
   if (response.status !== "ok") return;
-  const [flag, searchPath, secret] = response.stdout.trimEnd().split("\n");
+  const [flag, dockerHost, searchPath, secret] = response.stdout.trimEnd().split("\n");
   assert.equal(flag, "1");
+  assert.equal(dockerHost, "unix:///var/run/docker.sock");
   assert.equal(searchPath, await realpath(trusted));
   assert.equal(secret, "unset");
 });

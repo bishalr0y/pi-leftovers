@@ -98,7 +98,7 @@ function extraEnvironment(extraEnv: Readonly<Record<string, string>> | undefined
   for (const [key, value] of Object.entries(extraEnv)) {
     if (reservedEnv.has(key)) continue;
     if (!/^[A-Z][A-Z0-9_]{0,63}$/.test(key) || typeof value !== "string"
-      || value.length > 256 || !/^[A-Za-z0-9._/=+-]*$/.test(value)) {
+      || value.length > 256 || !/^[A-Za-z0-9._/=:+-]*$/.test(value)) {
       throw new Error("Invalid extra environment");
     }
     env[key] = value;
