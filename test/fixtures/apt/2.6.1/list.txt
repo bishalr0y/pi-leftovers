@@ -1,0 +1,4 @@
+fx-a	ii 	1.2.3-1	amd64
+fx-old	rc 	0.9.0-2	amd64
+fx-multi:amd64	ii 	2.0.0-1	amd64
+fx-multi:arm64	ii 	2.0.0-1	arm64
