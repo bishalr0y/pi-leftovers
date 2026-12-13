@@ -64,18 +64,24 @@ export async function scanLeftovers({ registry = managerAdapters, createProbe = 
     const id = adapter.id;
     const targets = names.get(id);
     if (!targets?.size) continue; // never probe a manager that no evidence references
-    const runtime = await adapter.runtime();
-    if (!runtime) {
-      unavailable.set(id, `${id} is not available in a trusted location on this machine.`);
-      continue;
+    try {
+      const runtime = await adapter.runtime();
+      if (!runtime) {
+        unavailable.set(id, `${id} is not available in a trusted location on this machine.`);
+        continue;
+      }
+      const base = createProbe(adapter, runtime);
+      const probe: ReadOnlyProbe = { run: (request, own) => base.run(request, own ?? signal) };
+      const result = await adapter.inspectCurrent([...targets], probe, signal);
+      if (result.status === "ok") {
+        currentScopes.set(id, result.scope);
+        for (const item of result.inspections) inventory.push(item);
+      } else unavailable.set(id, result.reason);
+    } catch (error) {
+      // One manager failing must not hide the others; cancellation still stops the whole scan.
+      if (signal?.aborted) throw error;
+      unavailable.set(id, `${id} inspection failed unexpectedly.`);
     }
-    const base = createProbe(adapter, runtime);
-    const probe: ReadOnlyProbe = { run: (request, own) => base.run(request, own ?? signal) };
-    const result = await adapter.inspectCurrent([...targets], probe, signal);
-    if (result.status === "ok") {
-      currentScopes.set(id, result.scope);
-      for (const item of result.inspections) inventory.push(item);
-    } else unavailable.set(id, result.reason);
   }
   signal?.throwIfAborted();
   return {

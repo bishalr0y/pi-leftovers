@@ -21,6 +21,7 @@
     "typecheck": "tsc --noEmit",
     "test": "node --test",
     "test:integration": "node --test test/cleanup.integration.test.ts",
+    "bench": "node scripts/benchmark.ts",
     "check": "npm run typecheck && npm test"
   },
   "peerDependencies": {
