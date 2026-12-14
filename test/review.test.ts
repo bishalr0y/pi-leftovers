@@ -25,7 +25,7 @@ function item(name: string, options: { stamp?: number; classification?: Candidat
     result: { isError: false, exitCode: 0 },
     command: `NONSCOPE=private-env ${sudo ? "sudo " : ""}npm i -g ${name}@${redacted ? "private-registry-token" : "1.2.3"} # private-comment \x1b[31m`,
   };
-  const reference = { file: { path, root: "/fixture/project" }, callIndex: 0, stamp: { size: 1, mtimeMs: 1, ctimeMs: 1, dev: 1, ino: 1 } };
+  const reference = { file: { path, root: "/fixture/project" }, callIndex: 0, stamp: { size: 1, mtimeMs: 1, ctimeMs: 1, birthtimeMs: 1, dev: 1, ino: 1 } };
   const candidate: Candidate = {
     identity, evidenceCount: 1, confidence: classification, visibility: classification === "probably-yours" ? "probably-yours" : "visible",
     reason: "Directory mtime is a weak signal, not proof of ownership.", removal: { eligible: !sudo && !redacted, reasons: sudo ? ["The recorded command used sudo."] : [] },

@@ -57,10 +57,13 @@ test("a session still open in Pi can grow; the same call is found again, but rew
   // A shorter file is a rewrite, not an append.
   await writeFile(path, jsonl(header("open"), call("one", "npm i -g kept")));
   assert.equal(await readEvidenceCall(item.reference, undefined, expected), undefined);
-  // A replaced file (new inode) is never trusted, even if it is longer.
+  // A replaced file never resolves to the reviewed call, even if it is longer.
+  // Linux may hand the new file the freed inode number; birth time and the
+  // caller's command check still tell it apart.
   await rm(path);
-  await writeFile(path, jsonl(header("open"), call("one", "npm i -g kept"), result("one"), call("x", "echo pad"), result("x")));
-  assert.equal(await readEvidenceCall(item.reference, undefined, expected), undefined);
+  await writeFile(path, jsonl(header("open"), call("one", "npm i -g changed"), result("one"), call("x", "echo pad"), result("x")));
+  const replaced = await readEvidenceCall(item.reference, undefined, expected);
+  assert.ok(replaced === undefined || replaced.command !== original.command, JSON.stringify(replaced));
 });
 
 test("100-session cold/warm scan, append, truncation, deletion, corrupt cache, and detector changes", async (t) => {

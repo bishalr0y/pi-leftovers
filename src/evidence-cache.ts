@@ -12,8 +12,9 @@ const concurrency = 4;
 const uncertaintyValues = new Set<unknown>(["scope", "identity", "execution", "expansion"]);
 const exactVersion = /^v?(\d{1,6}\.\d{1,6}\.\d{1,6})$/;
 
-type Stamp = Pick<Stats, "size" | "mtimeMs" | "ctimeMs" | "dev" | "ino">;
-const stampKeys = ["size", "mtimeMs", "ctimeMs", "dev", "ino"] as const;
+// Birth time tells a new file apart from one that reuses a freed inode number (common on Linux).
+type Stamp = Pick<Stats, "size" | "mtimeMs" | "ctimeMs" | "birthtimeMs" | "dev" | "ino">;
+const stampKeys = ["size", "mtimeMs", "ctimeMs", "birthtimeMs", "dev", "ino"] as const;
 /** Unbounded tags and ranges must not enter the cache. */
 export type CachedSelector = "none" | "redacted" | "latest" | { readonly exact: string };
 
@@ -91,7 +92,7 @@ function equalStamp(a: unknown, b: Stamp): boolean {
 }
 
 function sameInode(a: Stamp, b: Stamp): boolean {
-  return a.dev === b.dev && a.ino === b.ino;
+  return a.dev === b.dev && a.ino === b.ino && a.birthtimeMs === b.birthtimeMs;
 }
 
 async function getStamp(file: SessionFile): Promise<Stamp | undefined> {
@@ -101,8 +102,8 @@ async function getStamp(file: SessionFile): Promise<Stamp | undefined> {
   try {
     const stats = await lstat(file.path);
     if (!stats.isFile() || await realpath(file.path) !== file.path) return undefined;
-    const { size, mtimeMs, ctimeMs, dev, ino } = stats;
-    return { size, mtimeMs, ctimeMs, dev, ino };
+    const { size, mtimeMs, ctimeMs, birthtimeMs, dev, ino } = stats;
+    return { size, mtimeMs, ctimeMs, birthtimeMs, dev, ino };
   } catch {
     return undefined;
   }
