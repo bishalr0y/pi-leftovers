@@ -59,7 +59,7 @@ function synthetic(adapter: ManagerAdapter, behavior: Behavior, calls: Calls, in
       const time = behavior === "stale" ? installedAt() - 3 * day : installedAt();
       const inspections: Inspection[] = names.map((normalizedName) => ({
         status: "installed", installedAt: time,
-        fingerprint: { manager: adapter.id, scope, normalizedName, executable: `/fixture/bin/${adapter.id}`, location: `${scope}/${normalizedName}`, version: "1.0.0" },
+        fingerprint: { manager: adapter.id, scope, normalizedName, executable: `/fixture/bin/${adapter.id}`, location: `${scope}/${normalizedName}`, version: adapter.id === "go" ? "v1.0.0" : "1.0.0" },
       }));
       return { status: "ok", scope, inspections };
     },
@@ -115,13 +115,36 @@ test("a mixed scan lists every registered manager, probes each once, and the sec
   const { calls, registry, createProbe } = setup();
   const first = await scanLeftovers({ agentDir: dir, registry, createProbe });
   assert.deepEqual(first.candidates.map(({ evidence }) => evidence.manager).sort(), managerAdapters.map(({ id }) => id).sort());
-  assert.ok(first.candidates.every(({ confidence, identity }) => confidence === "high" && identity?.scope === `/fixture/${identity?.manager}`));
+  assert.ok(first.candidates.every(({ confidence, identity, evidence }) =>
+    confidence === (evidence.manager === "shell-installer" ? "unknown" : "high") && identity?.scope === `/fixture/${identity?.manager}`));
   assert.deepEqual([...calls.inspect].sort(), managerAdapters.map(({ id }) => id).sort(), "one inspection per manager");
   assert.equal(calls.probes, 0);
   const second = await scanLeftovers({ agentDir: dir, registry, createProbe });
   assert.equal(second.sessions, 1);
   assert.equal(second.cacheHits, 1);
   assert.equal(second.candidates.length, first.candidates.length);
+});
+
+test("Cargo behind stderr redirection and a tail pipe is visible but cannot offer Remove", async (t) => {
+  const dir = await agentDir(t);
+  await writeSessions(dir, [["cargo install cowsay 2>&1 | tail -20", "cargo install hidden > output.log"]]);
+  const { registry, createProbe } = setup();
+  const report = await scanLeftovers({ agentDir: dir, registry, createProbe });
+  assert.deepEqual(report.candidates.map(({ evidence, inspection, visibility, removal }) =>
+    [evidence.normalizedName, inspection?.status, visibility, removal.eligible]), [["cowsay", "installed", "visible", false]]);
+  const prompts: { title: string; choices: string[] }[] = [];
+  await reviewLeftovers(report, {
+    async select(title, choices) {
+      prompts.push({ title, choices });
+      return undefined;
+    },
+    notify() {},
+  }, { registry, state: createDecisionStore({ agentDir: dir }), makeExecutor: async () => assert.fail("uncertain shell evidence must never prepare removal") },
+  { overview: true });
+  assert.equal(prompts.length, 1);
+  assert.match(prompts[0].title, /cargo cowsay/);
+  assert.match(prompts[0].title, /Installed now, but this shell command does not establish that the install ran/);
+  assert.ok(!prompts[0].choices.includes("Remove"));
 });
 
 test("managers without evidence cost no runtime lookup, inspection or process", async (t) => {

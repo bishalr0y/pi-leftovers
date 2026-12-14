@@ -6,6 +6,8 @@ import { test, type TestContext } from "node:test";
 import { adapterConformance } from "../fixtures/adapter-conformance.ts";
 import { planRemoval, type InstallEvidence, type Inspection, type ProbeRequest, type ProbeResult, type ReadOnlyProbe } from "../src/contracts.ts";
 import { brewUninstallArgs, createBrewAdapter, detectBrew, parseBrewName } from "../src/managers/brew.ts";
+import { scanLeftovers } from "../src/list.ts";
+import { reviewLeftovers } from "../src/review.ts";
 import { createInventoryProbe } from "../src/probes.ts";
 import { parseShellCall } from "../src/split.ts";
 import { createDecisionStore } from "../src/state.ts";
@@ -80,6 +82,37 @@ adapterConformance({
       cleanup: () => rm(dir, { recursive: true, force: true }),
     };
   },
+});
+
+test("a batch pipeline needs an exact Homebrew result and live receipt within the call", async (t) => {
+  const base = await temp(t);
+  const prefix = join(base, "brew");
+  const stamp = Date.now() - 60_000;
+  await installFormula(prefix, "sl", "5.02", { time: (stamp + 10_000) / 1000 });
+  const adapter = createBrewAdapter({ prefix: () => ({ prefix }), runtime: async () => ({ trustedRoots: [base], binDirectories: [base] }) });
+  const command = "npm install -g cowsay 2>&1 | tail -1; brew install sl 2>&1 | tail -1; go install example.org/hey@latest 2>&1 | tail -1; pip3 install --user foo 2>&1 | grep -i installed";
+  const output = `added 41 packages in 2s\n🍺  ${prefix}/Cellar/sl/5.02: 7 files, 41.6KB\n`;
+  await mkdir(join(base, "sessions"));
+  for (const [cmd, text, duration, allowed] of [
+    [command, output, 27000, true], [command, output, 5000, false], [command, "", 27000, false],
+    [command, output.replace("5.02", "5.01"), 27000, false], [command, output.replace(prefix, "/other"), 27000, false],
+    [command.replace("brew", "sudo brew"), output, 27000, false], [command.replace("; brew", " || brew"), output, 27000, false],
+    [command + "; echo spoof", output, 27000, false],
+  ] as const) {
+    const rows = [{ type: "session", id: "s", version: 3, cwd: base },
+      { type: "message", message: { role: "assistant", timestamp: stamp, content: [{ type: "toolCall", id: "c", name: "bash", arguments: { command: cmd } }] } },
+      { type: "message", message: { role: "toolResult", toolCallId: "c", toolName: "bash", timestamp: stamp + duration, isError: false, content: [{ type: "text", text }] } }];
+    await writeFile(join(base, "sessions", "test.jsonl"), rows.map(row => JSON.stringify(row)).join("\n") + "\n");
+    const options = { agentDir: base, registry: [adapter], createProbe: () => replies(prefix) };
+    await scanLeftovers(options);
+    const report = await scanLeftovers(options);
+    assert.equal(report.cacheHits, 1);
+    assert.equal(report.candidates[0].removal.eligible, allowed);
+    const prompts: string[][] = [];
+    await reviewLeftovers(report, { async select(_title, choices) { prompts.push(choices); return undefined; }, notify() {} },
+      { state: createDecisionStore({ agentDir: base }), registry: [adapter] }, { overview: true });
+    assert.equal(prompts[0].includes("Remove"), allowed);
+  }
 });
 
 test("detects brew install of formulae and casks; custom prefixes, HEAD and sudo stay manual-only", () => {

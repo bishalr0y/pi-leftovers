@@ -1,3 +1,5 @@
+import { visibleWidth, wrapTextWithAnsi } from "@earendil-works/pi-tui";
+import type { Screen } from "./modal.ts";
 import type { Confidence } from "./confidence.ts";
 import { displayText, type LeftoversList } from "./list.ts";
 
@@ -26,6 +28,8 @@ export interface ReviewCard {
   readonly actionIntro: string;
   readonly action?: string;
   readonly hint: string;
+  readonly blocked?: string;
+  readonly footer?: readonly string[];
 }
 
 const confidenceTone: Record<Confidence, "success" | "warning" | "muted" | "dim"> = {
@@ -44,10 +48,11 @@ const confidenceSummary: Record<Confidence, string> = {
   "probably-yours": "Probably yours — the timestamps do not line up; hidden unless you run /leftovers all",
 };
 
-function packageSpec(candidate: Candidate): string {
+export function packageSpec(candidate: Candidate, compact = false): string {
   const version = candidate.inspection?.status === "installed" ? candidate.inspection.fingerprint.version : candidate.evidence.requestedVersion;
-  const name = displayText(candidate.evidence.normalizedName);
-  return version ? `${name}@${displayText(version)}` : `${name} (version unknown)`;
+  const fullName = displayText(candidate.evidence.normalizedName);
+  const name = compact && candidate.evidence.manager === "brew" ? fullName.replace(/^(formula|cask)\//, "") : fullName;
+  return version ? `${name}@${displayText(version)}` : compact ? name : `${name} (version unknown)`;
 }
 
 function when(timestamp: number): string {
@@ -81,11 +86,12 @@ export function buildReviewCard(
           ? "Manual review only; the recorded command could not be re-read. Re-scan before acting."
           : "Manual review only; verify the install in its current scope before acting.";
   return {
-    heading: `Leftovers ${index} of ${total}`,
+    heading: `Leftovers · ${index} of ${total}`,
     manager: displayText(candidate.evidence.manager),
     spec: packageSpec(candidate),
     confidence: candidate.confidence,
-    confidenceSummary: confidenceSummary[candidate.confidence],
+    confidenceSummary: candidate.confidence === "unknown" && candidate.inspection?.status === "installed"
+      ? "Unverified — installed now, but attribution is uncertain" : confidenceSummary[candidate.confidence],
     scope: displayText(candidate.identity?.scope ?? "scope unknown"),
     project: displayText(candidate.evidence.source.project ?? "project unknown"),
     when: when(candidate.evidence.source.timestamp),
@@ -122,81 +128,63 @@ export function formatReviewPrompt(card: ReviewCard): string {
 }
 
 function wrap(text: string, width: number): string[] {
-  const max = Math.max(16, width);
-  if (visibleLength(text) <= max) return [text];
-  const lines: string[] = [];
-  let rest = text;
-  while (visibleLength(rest) > max) {
-    const slice = rest.slice(0, max);
-    const cut = Math.max(slice.lastIndexOf(" "), slice.lastIndexOf("/"));
-    const at = cut >= max / 3 ? cut : max;
-    lines.push(rest.slice(0, at).trimEnd());
-    rest = rest.slice(at).trimStart();
-  }
-  if (rest) lines.push(rest);
-  return lines;
+  return wrapTextWithAnsi(text, Math.max(1, width));
 }
 
-function visibleLength(text: string): number {
-  return [...text].length;
+export function cardHints(choices: readonly string[], selected: number): { hints: string; danger: boolean } {
+  return choices[selected] === "Remove"
+    ? { hints: "Enter Remove this package · Esc Back", danger: true }
+    : { hints: "↑↓/jk Move · Enter Select · Esc Back", danger: false };
 }
 
-function field(theme: ReviewTheme, width: number, label: string, value: string, valueStyle: (text: string) => string): string[] {
-  const prefix = `${label.padEnd(12)} `;
-  const [first, ...rest] = wrap(value, width - prefix.length);
-  return [
-    `${theme.fg("muted", prefix)}${valueStyle(first ?? "")}`,
-    ...rest.map((line) => `${" ".repeat(prefix.length)}${valueStyle(line)}`),
-  ];
-}
-
-function block(theme: ReviewTheme, width: number, title: string, body: string, paint: (text: string) => string): string[] {
-  return [
-    theme.style(title, { bold: true }),
-    ...wrap(body, width - 2).map((line) => paint(`  ${line}`)),
-  ];
-}
-
-/** Themed TUI lines: labels muted, package/action emphasized, confidence colored. */
+/** Keep the decision and the exact effect together. Never shorten a removal command. */
 export function paintReviewCard(
   theme: ReviewTheme,
   card: ReviewCard,
   choices: readonly string[],
   selected: number,
   width: number,
-): string[] {
-  const tone = confidenceTone[card.confidence];
-  const actionPaint = card.actionKind === "argv" || card.actionKind === "file"
-    ? (text: string) => theme.style(text, { fg: "warning", bold: true })
-    : card.actionKind === "manual"
-      ? (text: string) => theme.style(text, { fg: "warning", italic: true })
-      : (text: string) => theme.italic(theme.fg("muted", text));
+): Screen {
+  const labelWidth = 12;
+  const indent = " ".repeat(labelWidth);
+  // A labeled fact; long values wrap under the value column, not under the label.
+  const fact = (label: string, value: string, paint: (s: string) => string = (s) => s) => wrap(value, width - labelWidth)
+    .map((part, i) => (i ? indent : theme.fg("dim", label.padEnd(labelWidth))) + paint(part));
   const lines = [
-    theme.fg("dim", card.heading),
-    theme.style(`${card.manager} ${card.spec}`, { fg: "accent", bold: true }),
+    ...wrap(card.spec, width).map((part) => theme.style(part, { fg: "accent", bold: true })),
     "",
-    ...field(theme, width, "Confidence", card.confidenceSummary, (text) => theme.style(text, { fg: tone, bold: true })),
-    ...field(theme, width, "Installed", card.scope, (text) => theme.italic(text)),
-    ...field(theme, width, "Found in", card.project, (text) => theme.fg("text", text)),
-    ...field(theme, width, "When", card.when, (text) => theme.fg("dim", text)),
-    "",
-    ...block(theme, width, "What the agent ran", card.source, (text) => theme.fg("toolOutput", text)),
-    "",
-    ...block(theme, width, "Why this rating", card.reasons.join(" "), (text) => theme.style(text, { fg: "muted", italic: true })),
-    "",
-    theme.style(card.actionIntro, { fg: card.action ? "warning" : "muted", bold: Boolean(card.action) }),
-    ...(card.action ? wrap(card.action, width - 2).map((line) => actionPaint(`  ${line}`)) : []),
-    "",
-    theme.fg("dim", card.hint),
-    "",
-    ...choices.map((choice, index) => {
-      const selectedRow = index === selected;
-      const remove = choice === "Remove";
-      if (selectedRow) {
-        return theme.style(`→ ${choice}`, { fg: remove ? "error" : "accent", bold: true });
-      }
-      return `${theme.fg("dim", "  ")}${remove ? theme.style(choice, { fg: "error" }) : theme.fg("text", choice)}`;
-    }),
+    ...fact("Manager", card.manager),
+    ...fact("Location", card.scope, (s) => theme.italic(s)),
+    ...fact("Installed", `${card.when.slice(0, 10)}  ·  ${card.project}`),
   ];
-  return lines;
+  if (card.blocked) {
+    lines.push(...fact("Status", card.blocked, (s) => theme.fg("warning", s)));
+  } else {
+    const rating = card.confidenceSummary.split(" — ")[0];
+    lines.push(...fact("Confidence", rating, (s) => theme.style(s, { fg: confidenceTone[card.confidence], bold: true })),
+      ...wrap(card.reasons[0], width - labelWidth).map((part) => indent + theme.fg("muted", part)));
+  }
+  lines.push("", theme.fg("dim", "Command Pi ran"),
+    ...wrap(card.source, width - 2).map((part, i) => theme.fg("toolOutput", (i ? "  " : "$ ") + part)));
+  if (card.action) {
+    const title = card.actionKind === "manual" ? "Manual uninstall · run yourself after checking"
+      : card.actionKind === "file" ? "Remove deletes this file" : "Remove runs this command";
+    lines.push("", theme.style(title, { fg: "warning", bold: true }),
+      ...wrap(card.action, width - 2).map((part) => theme.style(`  ${part}`, { fg: "warning", bold: true })));
+  }
+  // Set the menu apart from the details above it.
+  lines.push("", theme.fg("dim", "─".repeat(Math.max(1, width))), theme.fg("dim", "What do you want to do?"));
+  const choiceWidth = Math.max(...choices.map((choice) => visibleWidth(choice))) + 4;
+  for (const [index, choice] of choices.entries()) {
+    const active = selected === index;
+    const description = choice === "Skip for now" ? "Leave installed" : choice === "Keep" ? "Hide from future scans"
+      : choice === "Remove" ? "Uninstall this package" : "";
+    const prefix = active ? "→ " : "  ";
+    lines.push(theme.style(prefix + choice, { fg: choice === "Remove" ? "error" : active ? "accent" : "text", bold: active })
+      + (description && width >= choiceWidth + description.length + 2
+        ? theme.fg("muted", " ".repeat(Math.max(2, choiceWidth - choice.length - 2)) + description) : ""));
+  }
+  if (card.footer?.length) lines.push("");
+  for (const note of card.footer ?? []) lines.push(...wrap(note, width).map((part) => theme.fg("dim", part)));
+  return { title: card.heading, body: lines, ...cardHints(choices, selected) };
 }

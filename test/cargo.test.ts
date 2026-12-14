@@ -7,6 +7,8 @@ import { adapterConformance } from "../fixtures/adapter-conformance.ts";
 import { planRemoval, type InstallEvidence, type Inspection, type ProbeRequest, type ProbeResult, type ReadOnlyProbe } from "../src/contracts.ts";
 import { cargoUninstallArgs, createCargoAdapter, detectCargo, parseCargoList } from "../src/managers/cargo.ts";
 import { createInventoryProbe } from "../src/probes.ts";
+import { scanLeftovers } from "../src/list.ts";
+import { reviewLeftovers } from "../src/review.ts";
 import { parseShellCall } from "../src/split.ts";
 import { createDecisionStore } from "../src/state.ts";
 
@@ -51,6 +53,39 @@ async function temp(t: TestContext) {
   t.after(() => rm(dir, { recursive: true, force: true }));
   return dir;
 }
+
+test("single Cargo item opens its actions directly; piped installs require matching receipt and binary", async (t) => {
+  const base = await temp(t);
+  const root = join(base, "cargo");
+  const list = await makeRoot(root, [{ name: "cowsay", version: "0.14.0", bins: ["cowsay"] }]);
+  const cargo = createCargoAdapter({ root: () => ({ root }), runtime: async () => ({ trustedRoots: [base], binDirectories: [base] }) });
+  const timestamp = Date.now() - 60_000;
+  const command = "cargo install cowsay 2>&1 | tail -20";
+  const output = `  Installing ${root}/bin/cowsay\n   Installed package \`cowsay v0.14.0\` (executable \`cowsay\`)\n`;
+  await mkdir(join(base, "sessions"));
+  for (const [text, cmd, allowed] of [
+    [output.split("\n")[1], command.replace("-20", "-1"), true],
+    [output.split("\n")[1].replace("0.14.0", "0.15.0"), command.replace("-20", "-1"), false],
+    [output, command, true], ["", command, false], [output.replace(root, "/other"), command, false],
+    [output.replace("0.14.0", "0.12.0"), command, false], [output, `${command} || true`, false],
+    [output.replaceAll("cowsay", "another"), command, false], [output, `sudo ${command}`, false],
+  ] as const) {
+    const rows = [{ type: "session", id: "s", version: 3, cwd: base },
+      { type: "message", message: { role: "assistant", timestamp, content: [{ type: "toolCall", id: "c", name: "bash", arguments: { command: cmd } }] } },
+      { type: "message", message: { role: "toolResult", toolCallId: "c", toolName: "bash", timestamp: Date.now() + 1000, isError: false, content: [{ type: "text", text }] } }];
+    await writeFile(join(base, "sessions", "test.jsonl"), rows.map((row) => JSON.stringify(row)).join("\n") + "\n");
+    const options = { agentDir: base, registry: [cargo], createProbe: () => replies(new Map([[root, list]])) };
+    await scanLeftovers(options);
+    const report = await scanLeftovers(options);
+    assert.equal(report.cacheHits, 1);
+    const prompts: string[][] = [];
+    await reviewLeftovers(report, { async select(_title, choices) { prompts.push(choices); return undefined; }, notify() {} },
+      { state: createDecisionStore({ agentDir: base }), registry: [cargo] }, { overview: true });
+    assert.equal(prompts.length, 1);
+    assert.equal(prompts[0][0], "Skip for now");
+    assert.equal(prompts[0].includes("Remove"), allowed, cmd);
+  }
+});
 
 // ---- shared adapter suite ---------------------------------------------------
 let conformanceRoot = "/fixture/cargo-conformance-unset";

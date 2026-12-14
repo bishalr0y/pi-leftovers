@@ -82,12 +82,14 @@ describe("npm cleanup loop in isolation", { skip }, () => {
     const ui = {
       async select(title: string, options: string[]) {
         assert.equal(mode, "tui", "only the TUI may prompt");
+        if (title.startsWith("Leftovers · Pick an install")) return options[1] ?? options[0];
         prompts.push({ title, options });
         assert.ok(answer, `unexpected prompt: ${title.split("\n")[0]}`);
         return answer(title, options);
       },
       notify(text: string) { assert.ok(mode === "tui" || mode === "rpc"); notes.push(text); },
       onTerminalInput: () => () => {},
+      setStatus: () => {},
     };
     const ctx = { mode, hasUI: mode === "tui" || mode === "rpc", ui } as unknown as ExtensionCommandContext;
     return { run: (args: string) => handler!(args, ctx), prompts, notes, stderr, state };
@@ -201,7 +203,7 @@ describe("npm cleanup loop in isolation", { skip }, () => {
     });
     await tui.run("");
     assert.deepEqual(tui.prompts.map(({ title }) => /npm (leftovers-fixture-[a-z]+)/.exec(title)?.[1]),
-      ["leftovers-fixture-changed", target, "leftovers-fixture-sudo", "leftovers-fixture-branch"]);
+      ["leftovers-fixture-changed", target, "leftovers-fixture-branch", "leftovers-fixture-sudo"]);
     assert.ok(tui.notes.some((text) => /changed or could not be verified/.test(text)));
     assert.match(tui.notes.at(-1)!, /Review complete: 1 removed, 0 kept, 2 skipped, 1 failed, 0 unverified/);
     assert.doesNotMatch(JSON.stringify(tui.prompts), /fixture-secret|TOKEN|leftovers-fixture-(failed|user|kept|old|unrelated)/);
