@@ -6,6 +6,8 @@ import { test, type TestContext } from "node:test";
 import {
   planRemoval, sameFingerprint, type InstallIdentity, type InstalledInspection, type Inspection, type ProbeRequest, type ProbeResult,
 } from "../src/contracts.ts";
+import { confirmInstall, installResults } from "../src/install-results.ts";
+import { npmAdapter } from "../src/managers/npm.ts";
 import { createNpmManager } from "../src/npm-inventory.ts";
 import { parseShellCall } from "../src/split.ts";
 
@@ -70,6 +72,27 @@ function evidence(command: string, scope: string) {
   assert.ok(item);
   return { ...item, identity: identity(scope) };
 }
+
+test("a piped npm summary requires a unique target, success and a live install during the call", async (t) => {
+  const { a } = await setup(t);
+  const result = await manager.inspectCurrent([tool], fakeInventoryProbe(a).probe);
+  assert.equal(result.status, "ok");
+  const current = installed(result.inspections[0]);
+  const start = Math.floor(current.installedAt!) - 1000;
+  const command = `npm install -g ${tool} 2>&1 | tail -1`;
+  const original = evidence(command, a).command.call;
+  const check = (cmd: string, text: string, end = start + 2000) => confirmInstall({
+    ...original, command: cmd, timestamp: start, result: { ...original.result, installs: installResults(text, end) },
+  }, npmAdapter, current);
+  const output = "added 41 packages in 2s";
+  assert.ok(check(command, output));
+  assert.ok(!check(command, "up to date in 1s"));
+  assert.ok(!check(command, output, start + 100));
+  assert.ok(!check(`${command}; ${command}`, output));
+  assert.ok(!check(command.replace(tool, "other"), output));
+  assert.ok(!check("sudo " + command, output));
+  assert.ok(!check(command, output + "\n" + output));
+});
 
 test("records current scope separately and verifies scoped registry packages and absence", async (t) => {
   const { a } = await setup(t);

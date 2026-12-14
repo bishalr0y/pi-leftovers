@@ -37,9 +37,13 @@ type Word = { text: string; plain: boolean; dynamic: boolean; assignment: boolea
 type Token = Word | Connector;
 type Group = { words: Word[]; before: Connector | null; after: Connector | null };
 
-function tokenize(text: string): Token[] | null {
+// Included in the evidence cache key when parser semantics change.
+export const shellParserVersion = 6;
+
+function tokenize(text: string): { tokens: Token[]; redirected: boolean } | null {
   if (text.length > maxLength || text.includes("\0")) return null;
   const tokens: Token[] = [];
+  let redirected = false;
   let word: Word | undefined;
   let quote: "'" | '"' | undefined;
   const start = () => word ??= { text: "", plain: true, dynamic: false, assignment: false };
@@ -106,8 +110,15 @@ function tokenize(text: string): Token[] | null {
       tokens.push(connector);
       continue;
     }
-    // Redirects (including heredocs), grouping, and substitution bodies are
-    // outside this subset. Do not re-tokenize their contents as commands.
+    // Recognize the common stderr-to-stdout suffix as evidence only. Don't
+    // accept file redirects, other fd operations, or read redirect contents.
+    if (!word && c === "2" && text.startsWith("2>&1", i) && typeof tokens.at(-1) === "object"
+      && (i + 4 === text.length || /[ \t\n;|&]/.test(text[i + 4]))) {
+      redirected = true;
+      i += 3;
+      continue;
+    }
+    // Other redirects, grouping, and substitutions are outside this subset.
     if ("<>(){}`".includes(c) || (c === "$" && (next === "'" || next === '"'))) return null;
     const current = start();
     if (c === "=" && current.plain && identifier.test(current.text)) current.assignment = true;
@@ -116,7 +127,7 @@ function tokenize(text: string): Token[] | null {
   }
   if (quote) return null;
   flush();
-  return tokens.length <= maxTokens ? tokens : null;
+  return tokens.length <= maxTokens ? { tokens, redirected } : null;
 }
 
 function group(tokens: Token[]): Group[] | null {
@@ -199,16 +210,23 @@ function within(root: string, path: string): boolean {
 }
 
 function walk(call: ShellCall, text: string, initial: Context, inherited: Set<Uncertainty>, shellDepth: number): ShellSegment[] {
-  const tokens = tokenize(text);
-  const groups = tokens && group(tokens);
-  if (!groups || groups.some(({ words }) => words[0].plain && reserved.has(words[0].text))) return [];
+  const lexed = tokenize(text);
+  const groups = lexed && group(lexed.tokens);
+  if (!lexed || !groups || groups.some(({ words }) => words[0].plain && reserved.has(words[0].text))) return [];
 
   const uncertain = new Set(inherited);
-  if (groups.some(({ after }) => after !== null && after !== "&&")) uncertain.add("execution");
-  if (groups.some(({ words }) => words.some(({ dynamic }) => dynamic))) uncertain.add("expansion");
+  if (lexed.redirected || groups.some(({ after }) => after !== null && after !== "&&")) uncertain.add("execution");
+  // A later expansion (e.g. echo "$?") cannot change earlier literal argv.
+  // Keep the whole call manual, and taint scope/arguments from the expansion onward.
+  if (groups.some(({ words }) => words.some(({ dynamic }) => dynamic))) uncertain.add("execution");
   let context = initial;
   const segments: ShellSegment[] = [];
+  // Groups joined only by && from the start always run before anything after them.
+  let leading = true;
   for (const { words, before, after } of groups) {
+    const ordered: boolean = leading && after === "&&";
+    leading = ordered;
+    if (words.some(({ dynamic }) => dynamic)) uncertain.add("expansion");
     const parsed = prefixes(words, context);
     if (!parsed) {
       uncertain.add("execution");
@@ -217,7 +235,8 @@ function walk(call: ShellCall, text: string, initial: Context, inherited: Set<Un
     const { rest, wrapper } = parsed;
     const certainty = new Set(uncertain);
     if (parsed.unsafeScope) certainty.add("scope");
-    const canUpdate = !certainty.size && !wrapper;
+    const canUpdate = !wrapper && (!certainty.size
+      || (ordered && !parsed.unsafeScope && [...certainty].every((flag) => flag === "execution")));
     if (!rest.length) {
       if (canUpdate) context = parsed.context;
       else if (parsed.unsafeScope) uncertain.add("scope");
@@ -265,10 +284,39 @@ function walk(call: ShellCall, text: string, initial: Context, inherited: Set<Un
   return segments;
 }
 
+export function cargoTailInstall(text: string): string | undefined {
+  return /^cargo install ([A-Za-z][A-Za-z0-9_-]{0,63}) 2>&1 \| tail -(?:n )?[1-9]\d{0,3}$/.exec(text)?.[1];
+}
+
+const statusReport = /;[ \t]*echo[ \t]+exit=\$\{PIPESTATUS\[0\]\}[ \t]*$/;
+
+/**
+ * The command text evidence is parsed from. A trailing literal
+ * \`; echo exit=\${PIPESTATUS[0]}\` is dropped: it runs after the install and
+ * cannot change its argv or scope. Compare commands through this, so the
+ * stored evidence and a fresh read of the same session agree.
+ */
+export function evidenceCommand(command: string): string {
+  return command.replace(statusReport, "");
+}
+
 /** Parse evidence only: never start a shell, expand arguments, or inspect paths. */
 export function parseShellCall(call: ShellCall): ShellSegment[] {
   if (!isAbsolute(call.cwd)) return [];
+  // Agents commonly append this literal pipeline-status report. It runs only
+  // after the install pipeline and cannot alter its argv or scope.
+  const text = evidenceCommand(call.command);
   const inherited = new Set<Uncertainty>();
   if (call.result.isError || (call.result.exitCode !== null && call.result.exitCode !== 0)) inherited.add("execution");
-  return walk(call, call.command, { cwd: call.cwd, virtualEnv: null, sudo: false, scopeOverrides: {} }, inherited, 0);
+  const source = text === call.command ? call : { ...call, command: text };
+  const segments = walk(source, text, { cwd: call.cwd, virtualEnv: null, sudo: false, scopeOverrides: {} }, inherited, 0);
+  // A successful tail alone proves nothing. Only the exact literal two-stage
+  // form with a matching Cargo receipt can establish the first stage ran.
+  const receipt = call.result.cargoReceipt;
+  if (receipt && !inherited.size && segments.length === 2
+    && cargoTailInstall(call.command) === receipt.name
+    && segments[0].argv[2] === receipt.name && segments[0].uncertainty.every((flag) => flag === "execution")) {
+    segments[0] = { ...segments[0], uncertainty: [] };
+  }
+  return segments;
 }

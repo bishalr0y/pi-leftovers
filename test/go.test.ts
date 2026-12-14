@@ -9,6 +9,7 @@ import {
   createGoAdapter, defaultGoBin, detectGo, goBinaryName, goProbeEnv, isGoImportPath, localGoRuntime, parseGoVersionM,
 } from "../src/managers/go.ts";
 import { createInventoryProbe } from "../src/probes.ts";
+import { confirmInstall } from "../src/install-results.ts";
 import { parseShellCall } from "../src/split.ts";
 import { createDecisionStore } from "../src/state.ts";
 
@@ -100,6 +101,26 @@ adapterConformance({
 });
 
 // ---- detection ---------------------------------------------------------------
+test("GOFLAGS=-mod=mod and a PIPESTATUS report keep a Go install detectable", () => {
+  const [mod] = evidence(`GOFLAGS=-mod=mod go install ${tool}@latest 2>&1 | tail -1; echo exit=${"$"}{PIPESTATUS[0]}`);
+  assert.equal(mod.normalizedName, tool);
+  assert.deepEqual(mod.uncertainty, ["execution"]);
+  const [flagged] = evidence(`GOFLAGS=-x go install ${tool}@latest`);
+  assert.ok(flagged.manualOnly);
+});
+
+test("Go install before a status echo is visible but manual; dynamic targets stay rejected", () => {
+  for (const suffix of ['2>&1 | tail -5; echo "exit: $?"', "&& ~/go/bin/tool --version"]) {
+    const items = evidence(`go install ${tool}@latest ${suffix}`);
+    assert.equal(items.length, 1);
+    assert.equal(items[0].normalizedName, tool);
+    assert.ok(items[0].manualOnly);
+    assert.ok(items[0].uncertainty.includes("execution"));
+  }
+  assert.deepEqual(evidence('go install "$PKG"@latest; echo "$?"'), []);
+  assert.deepEqual(evidence(`cd ~/project && go install ${tool}@latest`), []);
+});
+
 test("detects literal path@version installs and keeps overrides, sudo and unusual flags manual-only", () => {
   const rows = (command: string) => evidence(command).map(({ normalizedName, requestedVersion, manualOnly }) => [normalizedName, requestedVersion, manualOnly]);
   assert.deepEqual(rows(`go install ${tool}@v1.2.3`), [[tool, "v1.2.3", false]]);
@@ -297,6 +318,14 @@ test("only a verified literal file in the bin root is planned; mismatched or unc
   assert.equal(kind(`sudo go install ${tool}@v1.2.3`), "manual");
   const plan = go.plan(evidence(`go install ${tool}@v1.2.3`, bin)[0], inspection);
   assert.deepEqual(plan, { kind: "file", ...inspection.fingerprint.filesystem });
+  const end = Date.now();
+  const piped = evidence(`go install ${tool}@latest 2>&1 | tail -1`, bin)[0].command.call;
+  const call = { ...piped, result: { ...piped.result, installs: { finished: end, npmAdded: false } } };
+  const live = { ...inspection, installedAt: end - 1000 };
+  assert.equal(confirmInstall(call, go, live)?.requestedVersion, "latest");
+  assert.equal(confirmInstall(call, go, { ...live, installedAt: end + 1 }), undefined);
+  assert.equal(confirmInstall({ ...call, command: call.command.replace("latest", "master") }, go, live), undefined);
+  assert.equal(confirmInstall(call, go, { ...live, fingerprint: { ...live.fingerprint, immutableId: "wrong" } }), undefined);
   const noFilesystem = { ...inspection, fingerprint: { ...inspection.fingerprint, filesystem: undefined } };
   assert.equal(go.plan(evidence(`go install ${tool}@v1.2.3`, bin)[0], noFilesystem).kind, "manual");
   assert.match(go.describeSource(evidence(`go install ${tool}@v1.2.3`)[0], { exact: "v1.2.3" }), /^go install example\.test\/fixture\/tool@v1\.2\.3$/);

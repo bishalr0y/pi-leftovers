@@ -1,6 +1,7 @@
 import { constants } from "node:fs";
 import { lstat, open, readdir, realpath } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { installResults } from "./install-results.ts";
 import type { ShellCall } from "./contracts.ts";
 
 export interface SessionDiagnostic {
@@ -117,7 +118,13 @@ function callTime(message: Row, entry: Row): number | undefined {
   return Number.isFinite(time) ? time : undefined;
 }
 
-function bashResult(message: Row): Result | undefined {
+function cargoReceipt(text: string): Result["cargoReceipt"] {
+  // Only the final, consecutive install + success lines, never arbitrary mentions.
+  const match = /(?:^|\n)[ \t]*Installing (\/[^\r\n]{1,1024})\r?\n[ \t]*Installed package `([A-Za-z][A-Za-z0-9_-]{0,63}) v(\d{1,6}\.\d{1,6}\.\d{1,6})` \(executable `\2`\)[ \t]*(?:\r?\n)?$/.exec(text);
+  return match ? { binary: match[1], name: match[2], version: match[3] } : undefined;
+}
+
+function bashResult(message: Row, finished: number | undefined): Result | undefined {
   if (typeof message.isError !== "boolean") return undefined;
   const content = Array.isArray(message.content) ? row(message.content.at(-1)) : undefined;
   // Pi's builtin bash appends this status to the final text block on failure.
@@ -128,7 +135,14 @@ function bashResult(message: Row): Result | undefined {
   const details = row(message.details);
   const codes = [row(message.structuredContent)?.exit_code, details?.exitCode, details?.exit_code,
     trailer ? Number(trailer[1]) : undefined].filter((value): value is number => Number.isSafeInteger(value));
-  return { isError: message.isError, exitCode: codes.find((code) => code !== 0) ?? codes[0] ?? null };
+  const receipt = content?.type === "text" && typeof content.text === "string" && content.text.includes("Installed package")
+    ? cargoReceipt(content.text) : undefined;
+  const installs = content?.type === "text" && typeof content.text === "string"
+    && (content.text.includes("/Cellar/") || content.text.includes("added ") || content.text.includes("Installed package")
+      || content.text.includes("Successfully installed") || content.text.includes("go: ") || content.text.trim() === "")
+    ? installResults(content.text, finished) : undefined;
+  return { ...(installs ? { installs } : {}), isError: message.isError, exitCode: codes.find((code) => code !== 0) ?? codes[0] ?? null,
+    ...(receipt ? { cargoReceipt: receipt } : {}) };
 }
 
 async function parseSession(file: SessionFile, input: AsyncIterable<string>, report: Report): Promise<ShellCall[]> {
@@ -194,7 +208,7 @@ async function parseSession(file: SessionFile, input: AsyncIterable<string>, rep
       }
     } else if (message.role === "toolResult") {
       if (message.toolName !== undefined && message.toolName !== "bash") continue;
-      const result = bashResult(message);
+      const result = bashResult(message, callTime(message, entry));
       if (!nonempty(message.toolCallId) || !result) {
         note("malformed");
         continue;

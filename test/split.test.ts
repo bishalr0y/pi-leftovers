@@ -14,6 +14,22 @@ const call = (command: string): ShellCall => ({
 const parse = (command: string) => parseShellCall(call(command));
 const npm = (command: string) => parse(command).filter(({ argv }) => argv[0] === "npm");
 
+test("a leading cd && chain keeps its cwd in a pipeline; a conditional cd does not", () => {
+  const [found] = npm("cd /tmp && npm add --global --no-fund @antfu/ni 2>&1 | tail -1");
+  assert.equal(found.context.cwd, "/tmp");
+  assert.deepEqual(found.uncertainty, ["execution"]);
+  const [guarded] = npm("true || cd /tmp && npm i -g x 2>&1 | tail -1");
+  assert.equal(guarded.context.cwd, cwd);
+  assert.ok(guarded.uncertainty.includes("scope"));
+});
+
+test("a trailing PIPESTATUS report is ignored; other trailing expansions stay uncertain", () => {
+  const [found] = npm("npm i -g x 2>&1 | tail -1; echo exit=${PIPESTATUS[0]}");
+  assert.deepEqual(found.uncertainty, ["execution"]);
+  assert.ok(npm('npm i -g x; echo "$HOME"')[0].uncertainty.includes("execution"));
+  assert.deepEqual(npm("npm i -g x; echo exit=${PIPESTATUS[0]} $(id)"), []);
+});
+
 test("literal argv, cwd, comments, and line continuations in a successful && chain", () => {
   const cases = [
     { source: "cd app && npm i -g a b", cwd: `${cwd}/app`, argv: ["npm", "i", "-g", "a", "b"] },

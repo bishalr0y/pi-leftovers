@@ -8,6 +8,7 @@ import {
   removeVerifiedFilesystemTarget, sameFilesystemPlan, validFilesystemPlanShape, type FilesystemRemovalResult,
 } from "./filesystem-removal.ts";
 import { readEvidenceCall, type EvidenceReference } from "./evidence-cache.ts";
+import { evidenceCommand } from "./split.ts";
 import { createNpmManager } from "./npm-inventory.ts";
 import { isNpmLocalPath, npmOfflineFlags, npmProbeDefinitions } from "./npm-probes.ts";
 import { isNpmPackageName } from "./npm-spec.ts";
@@ -85,7 +86,9 @@ function exactArgv(a: readonly string[], b: readonly string[]): boolean {
 
 function matchesSource(a: ShellCall, b: ShellCall): boolean {
   return a.sessionPath === b.sessionPath && a.sessionId === b.sessionId && a.callId === b.callId && a.timestamp === b.timestamp
-    && a.command === b.command && a.cwd === b.cwd && a.result.exitCode === b.result.exitCode && a.result.isError === b.result.isError;
+    && JSON.stringify(a.result.installs) === JSON.stringify(b.result.installs)
+    && JSON.stringify(a.result.cargoReceipt) === JSON.stringify(b.result.cargoReceipt)
+    && evidenceCommand(a.command) === evidenceCommand(b.command) && a.cwd === b.cwd && a.result.exitCode === b.result.exitCode && a.result.isError === b.result.isError;
 }
 
 const blocked = (reason: string) => ({ status: "blocked" as const, reason });
@@ -160,7 +163,8 @@ export function createRemovalExecutor<Plan extends ApprovedPlan = ArgvPlan>({ ta
       try {
         const { before, evidence, all, reference } = reviewed;
         if (reference) {
-          const fresh = await readEvidenceCall(reference, signal);
+          const { timestamp, callId } = evidence.command.call;
+          const fresh = await readEvidenceCall(reference, signal, { timestamp, callId });
           if (!fresh || !matchesSource(fresh, evidence.command.call)) return blocked("The source session changed or could not be read.");
         }
         signal?.throwIfAborted();

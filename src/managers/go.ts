@@ -47,7 +47,9 @@ export function detectGo(command: ParsedCommand): readonly InstallEvidence[] {
   if (argv[0] !== "go" || argv[1] !== "install" || call.result.isError || (call.result.exitCode !== null && call.result.exitCode !== 0)
     || uncertainty.includes("expansion")) return [];
   // The splitter tracks only some overrides (GOBIN, GOPATH, HOME); any textual assignment of the others is also manual-only.
-  let manual = Object.keys(context.scopeOverrides).some((key) => scopeKeys.has(key)) || textualOverride.test(call.command ?? "");
+  const safeGoFlags = context.scopeOverrides.GOFLAGS === "-mod=mod";
+  let manual = Object.keys(context.scopeOverrides).some((key) => scopeKeys.has(key) && !(key === "GOFLAGS" && safeGoFlags))
+    || (textualOverride.test(call.command ?? "") && !/^GOFLAGS=-mod=mod[ \t]+go install /.test(call.command ?? ""));
   let options = true;
   const specs: string[] = [];
   for (let i = 2; i < argv.length; i++) {
@@ -289,7 +291,7 @@ export function createGoAdapter({ bin = () => defaultGoBin(), runtime = () => lo
 } = {}): ManagerAdapter {
   const adapter: ManagerAdapter = {
     id: "go",
-    detectorVersion: 1,
+    detectorVersion: 3,
     detect: detectGo,
     isCacheableName: (name) => isGoImportPath(name) && goBinaryName(name) !== undefined,
     runtime,
@@ -330,7 +332,7 @@ export function createGoAdapter({ bin = () => defaultGoBin(), runtime = () => lo
       return { kind: "file", ...filesystem };
     },
     describeSource(evidence, selector) {
-      const version = typeof selector === "object" ? `@${selector.exact}` : selector === "redacted" ? "@<selector redacted>" : "";
+      const version = typeof selector === "object" ? `@${selector.exact}` : selector === "latest" ? "@latest" : selector === "redacted" ? "@<selector redacted>" : "";
       return `${evidence.command.context.sudo ? "sudo " : ""}go install ${displayText(evidence.normalizedName)}${version}`;
     },
     async createExecutor(fingerprint, state) {

@@ -2,7 +2,8 @@ import { basename } from "node:path";
 import { reconcile, type Confidence, type ReconcileEvidence, type ReconciledCandidate } from "./confidence.ts";
 import type { Inspection, InstallIdentity, ReadOnlyProbe } from "./contracts.ts";
 import { displayText } from "./display.ts";
-import { scanEvidence, type CachedEvidence, type EvidenceScanOptions } from "./evidence-cache.ts";
+import { confirmInstall } from "./install-results.ts";
+import { readEvidenceCall, scanEvidence, type CachedEvidence, type EvidenceScanOptions } from "./evidence-cache.ts";
 import { managerAdapters } from "./managers/index.ts";
 import { evidenceDetector, type ManagerAdapter } from "./managers/types.ts";
 import { createInventoryProbe, type TrustedCommandOptions } from "./probes.ts";
@@ -13,7 +14,7 @@ export { displayText };
 export type ProbeFactory = (adapter: ManagerAdapter, runtime: TrustedCommandOptions) => ReadOnlyProbe;
 const defaultProbe: ProbeFactory = (adapter, runtime) => createInventoryProbe({ ...runtime, definitions: adapter.probeDefinitions() });
 
-type Attribution = ReconcileEvidence & { readonly source: CachedEvidence };
+type Attribution = ReconcileEvidence & { readonly source: CachedEvidence; readonly confirmed?: boolean };
 
 export interface LeftoversList {
   readonly candidates: readonly ReconciledCandidate<Attribution>[];
@@ -27,7 +28,7 @@ function summarize(source: CachedEvidence, scope: string | undefined): Attributi
   const { manager, normalizedName, selector, reference, sudo, uncertainty, manualOnly } = source;
   return {
     source, manager, normalizedName, requestedName: normalizedName, manualOnly, uncertainty,
-    requestedVersion: typeof selector === "object" ? selector.exact : undefined,
+    requestedVersion: typeof selector === "object" ? selector.exact : selector === "latest" ? "latest" : undefined,
     selectorUnverified: selector === "redacted",
     identity: scope ? { manager, scope, normalizedName } : null,
     command: {
@@ -84,8 +85,31 @@ export async function scanLeftovers({ registry = managerAdapters, createProbe = 
     }
   }
   signal?.throwIfAborted();
+  const evidence = scan.evidence.map((item) => summarize(item, currentScopes.get(item.manager)));
+  const reconcileCurrent = () => reconcile({ evidence, inspections: inventory, kept, all, now });
+  let candidates = reconcileCurrent();
+  // Re-read only the selected attribution, never trust cached output or infer
+  // success from the exit code of tail. Reconcile again to retain group checks.
+  let changed = false;
+  for (const candidate of candidates) {
+    const { evidence: item, inspection } = candidate;
+    if (candidate.visibility !== "visible" || inspection?.status !== "installed"
+      || !["brew", "npm", "go", "cargo", "pip"].includes(item.manager) || item.uncertainty.join() !== "execution"
+      || item.source.sudo || (item.manager !== "pip" && (item.source.selector === "redacted" || item.selectorUnverified))) continue;
+    const adapter = registry.find(a => a.id === item.manager);
+    try {
+      const call = await readEvidenceCall(item.source.reference, signal, { timestamp: item.source.timestamp });
+      if (!adapter || !call || call.timestamp !== item.source.timestamp || !confirmInstall(call, adapter, inspection)) continue;
+      const confirmed = confirmInstall(call, adapter, inspection)!;
+      evidence[evidence.indexOf(item)] = { ...item, confirmed: true, manualOnly: false, uncertainty: [],
+        requestedVersion: confirmed.requestedVersion, selectorUnverified: false,
+        command: { ...item.command, uncertainty: [] } };
+      changed = true;
+    } catch { signal?.throwIfAborted(); }
+  }
+  if (changed) candidates = reconcileCurrent();
   return {
-    candidates: reconcile({ evidence: scan.evidence.map((item) => summarize(item, currentScopes.get(item.manager))), inspections: inventory, kept, all, now }),
+    candidates,
     sessions: scan.sessions, cacheHits: scan.cacheHits, unstableSessions: scan.unstableSessions, unavailable,
   };
 }

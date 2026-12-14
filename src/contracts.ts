@@ -10,6 +10,9 @@ export interface ShellCall {
     readonly isError: boolean;
     /** null if the transcript reports no exit code. */
     readonly exitCode: number | null;
+    /** Transient result observations; never persisted in the evidence cache. */
+    readonly installs?: { readonly finished: number; readonly brewKeg?: string; readonly npmAdded: boolean; readonly pip?: string; readonly cargo?: string };
+    readonly cargoReceipt?: { readonly name: string; readonly version: string; readonly binary: string };
   };
 }
 

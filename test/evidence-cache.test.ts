@@ -29,6 +29,40 @@ async function fixture(t: TestContext) {
   return { agentDir, project, leftovers, cache, cacheFile };
 }
 
+test("a session still open in Pi can grow; the same call is found again, but rewrites fail", async (t) => {
+  const { agentDir, project } = await fixture(t);
+  const path = join(project, "open.jsonl");
+  await writeFile(path, jsonl(header("open"), call("one", "npm i -g kept"), result("one")));
+  const [item] = (await scanEvidence({ detectors: [npmEvidenceDetector], agentDir })).evidence;
+  const original = (await readEvidenceCall(item.reference))!;
+  const expected = { timestamp: original.timestamp, callId: original.callId };
+  // Pi appends while the user keeps working in this session.
+  await appendFile(path, jsonl(call("two", "echo later"), result("two")));
+  assert.equal(await readEvidenceCall(item.reference), undefined, "without an expected call the old fast path stays strict");
+  assert.deepEqual(await readEvidenceCall(item.reference, undefined, expected), original);
+  assert.equal(await readEvidenceCall(item.reference, undefined, { ...expected, callId: "other" }), undefined);
+  assert.equal(await readEvidenceCall(item.reference, undefined, { ...expected, timestamp: expected.timestamp + 1 }), undefined);
+  // Two installs in the same second still resolve by call id / original index.
+  await writeFile(path, jsonl(header("open"), call("one", "npm i -g kept"), result("one"),
+    call("two", "npm i -g other"), result("two")));
+  const both = (await scanEvidence({ detectors: [npmEvidenceDetector], agentDir })).evidence;
+  const first = both.find(({ normalizedName }) => normalizedName === "kept")!;
+  const second = both.find(({ normalizedName }) => normalizedName === "other")!;
+  await appendFile(path, jsonl(call("three", "echo later"), result("three")));
+  const firstCall = await readEvidenceCall(first.reference, undefined, { timestamp: expected.timestamp });
+  const secondCall = await readEvidenceCall(second.reference, undefined, { timestamp: expected.timestamp });
+  assert.equal(firstCall?.command, "npm i -g kept");
+  assert.equal(secondCall?.command, "npm i -g other");
+  assert.equal((await readEvidenceCall(first.reference, undefined, { timestamp: expected.timestamp, callId: firstCall?.callId }))?.command, "npm i -g kept");
+  // A shorter file is a rewrite, not an append.
+  await writeFile(path, jsonl(header("open"), call("one", "npm i -g kept")));
+  assert.equal(await readEvidenceCall(item.reference, undefined, expected), undefined);
+  // A replaced file (new inode) is never trusted, even if it is longer.
+  await rm(path);
+  await writeFile(path, jsonl(header("open"), call("one", "npm i -g kept"), result("one"), call("x", "echo pad"), result("x")));
+  assert.equal(await readEvidenceCall(item.reference, undefined, expected), undefined);
+});
+
 test("100-session cold/warm scan, append, truncation, deletion, corrupt cache, and detector changes", async (t) => {
   const { agentDir, project, cacheFile } = await fixture(t);
   const paths = Array.from({ length: 100 }, (_, i) => join(project, `${i}.jsonl`));

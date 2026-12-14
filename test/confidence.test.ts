@@ -131,7 +131,8 @@ test("does not mistake temporal proximity for eligibility when identity, version
   const risky = { ...item, command: { ...item.command, uncertainty: ["execution"] as const,
     context: { ...item.command.context, sudo: true } } };
   const ambiguous = one(risky, [present()]);
-  assert.equal(ambiguous.confidence, "high");
+  assert.equal(ambiguous.confidence, "unknown");
+  assert.match(ambiguous.reason, /Installed now/);
   assert.equal(ambiguous.removal.eligible, false);
   assert.match(ambiguous.removal.reasons.join(" "), /sudo.*control flow/);
 });

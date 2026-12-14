@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { isAbsolute, join, resolve } from "node:path";
 import type { InstallEvidence, InstallFingerprint, Inspection, ParsedCommand, ReadOnlyProbe, RemovalPlan } from "../contracts.ts";
 import { displayText } from "../display.ts";
+import { cargoTailInstall } from "../split.ts";
 import { isNpmLocalPath as isLocalPath } from "../npm-probes.ts";
 import { createInventoryProbe, createTrustedCommandRunner, type ProbeDefinition, type TrustedCommandOptions } from "../probes.ts";
 import { createRemovalExecutor, type PlanValidator } from "../removal.ts";
@@ -269,11 +270,25 @@ export function createCargoAdapter({ root = () => defaultCargoRoot(), runtime = 
       }
       return inspection;
     },
-    plan(evidence, { fingerprint }) {
+    plan(evidence, { fingerprint, installedAt }) {
       const manual = (reason: string) => ({ kind: "manual" as const, reason });
       const id = crateId(fingerprint);
       if (!id) return manual("Unverified cargo package identity.");
+      const { result, timestamp } = evidence.command.call;
+      const receipt = result.cargoReceipt;
+      if (receipt && cargoTailInstall(evidence.command.call.command) && (receipt.name !== id.name || receipt.version !== id.version
+        || receipt.binary !== join(fingerprint.scope, "bin", id.name)
+        || !fingerprint.instanceId?.startsWith(id.name + ":") || fingerprint.instanceId.includes("|")
+        || installedAt === null || !Number.isFinite(installedAt) || installedAt < timestamp || installedAt - timestamp > 30 * 60_000)) {
+        return manual("Cargo’s install result does not match this binary, version, root or time.");
+      }
       if (!cratesIo.has(id.sourceId)) return manual("Installed from a path, git repository or alternate registry; review manually.");
+      if (evidence.uncertainty.includes("execution") && !evidence.command.context.sudo
+        && cargoTailInstall(evidence.command.call.command) === id.name
+        && /^[A-Za-z0-9_./+-]+$/.test(fingerprint.scope) && exactVersion.test(id.version)) {
+        return { kind: "manual", reason: "Cargo’s success message was not recorded.",
+          displayCommand: `cargo uninstall --root ${fingerprint.scope} -- ${id.name}@${id.version}` };
+      }
       if (evidence.manager !== "cargo" || evidence.normalizedName !== fingerprint.normalizedName || evidence.manualOnly
         || evidence.uncertainty.length || !detectCargo(evidence.command).some((item) => !item.manualOnly
           && item.normalizedName === fingerprint.normalizedName && item.requestedVersion === evidence.requestedVersion)) {
@@ -285,6 +300,7 @@ export function createCargoAdapter({ root = () => defaultCargoRoot(), runtime = 
       return { kind: "argv", executable: fingerprint.executable, args: cargoUninstallArgs(fingerprint.scope, id.name, id.version) };
     },
     describeSource(evidence, selector) {
+      if (cargoTailInstall(evidence.command.call.command)) return evidence.command.call.command;
       const version = typeof selector === "object" ? `@${selector.exact}` : selector === "redacted" ? "@<selector redacted>" : "";
       return `${evidence.command.context.sudo ? "sudo " : ""}cargo install ${displayText(evidence.normalizedName)}${version}`;
     },

@@ -8,6 +8,7 @@ import { planRemoval, type InstallEvidence, type Inspection, type ProbeRequest, 
 import {
   createPipAdapter, detectPip, normalizeDistribution, parsePipInventory, pipUninstallArgs,
 } from "../src/managers/pip.ts";
+import { confirmInstall, installResults } from "../src/install-results.ts";
 import { createInventoryProbe } from "../src/probes.ts";
 import { parseShellCall } from "../src/split.ts";
 import { createDecisionStore } from "../src/state.ts";
@@ -118,8 +119,22 @@ test("plans only for matching interpreter scope, exact versions, and non-externa
   if (system.status !== "installed" || user.status !== "installed") return;
   assert.deepEqual(planRemoval(pip, evidence("python3 -m pip install fx-alpha==1.2.3", result.scope)[0], system),
     { kind: "argv", executable: fixtureExecutable, args: pipUninstallArgs("fx-alpha") });
+  const piped = evidence("pip3 install --user fx-beta 2>&1 | grep -i success", result.scope)[0].command.call;
+  const check = (output: string) => confirmInstall({ ...piped, result: { ...piped.result,
+    installs: installResults(output, piped.timestamp + 5000) } }, pip, { ...user, installedAt: piped.timestamp + 2000 });
+  assert.ok(check("Successfully installed fx-beta-2.0.0"));
+  assert.equal(check("Successfully installed fx-beta-1.0.0"), undefined);
+  assert.equal(check("Requirement already satisfied: fx-beta"), undefined);
+  // A range is pinned only to pip's exact result line, never to the range itself.
+  const ranged = evidence('pip3 install -U --user "fx-beta>=1.0" 2>&1 | grep -i success', result.scope)[0].command.call;
+  const pinned = confirmInstall({ ...ranged, result: { ...ranged.result, installs: installResults("Successfully installed fx-beta-2.0.0", ranged.timestamp + 5000) } },
+    pip, { ...user, installedAt: ranged.timestamp + 2000 });
+  assert.equal(pinned?.requestedVersion, "2.0.0");
+  assert.ok(pinned?.command.argv.includes("fx-beta==2.0.0"));
+  assert.equal(confirmInstall({ ...ranged, result: { ...ranged.result, installs: installResults("Successfully installed fx-beta-1.5.0", ranged.timestamp + 5000) } },
+    pip, { ...user, installedAt: ranged.timestamp + 2000 }), undefined);
   assert.deepEqual(planRemoval(pip, evidence("pip install --user fx-beta==2.0.0", result.scope)[0], user),
-    { kind: "argv", executable: fixtureExecutable, args: pipUninstallArgs("fx-beta") });
+    { kind: "argv", executable: fixtureExecutable, args: pipUninstallArgs("fx-beta", user.fingerprint.location) });
   for (const [command, inspection] of [
     ["pip install --user fx-alpha", system], ["pip install fx-beta", user], ["pip install fx-alpha==9.9.9", system],
     ["pip install 'fx-alpha>=1'", system], ["sudo pip install fx-alpha", system],

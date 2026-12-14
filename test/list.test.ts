@@ -20,11 +20,13 @@ const emptyState: DecisionStore = {
 
 function harness(mode: ExtensionCommandContext["mode"], list?: Parameters<typeof registerLeftovers>[1], signal?: AbortSignal) {
   const notify: string[] = [];
+  const statuses: (string | undefined)[] = [];
   const stderr: string[] = [];
   let input: Parameters<ExtensionCommandContext["ui"]["onTerminalInput"]>[0] | undefined;
   let handler: Parameters<ExtensionAPI["registerCommand"]>[1]["handler"] | undefined;
   const ui = new Proxy({
     notify(message: string) { notify.push(message); },
+    setStatus(key: string, text: string | undefined) { assert.equal(key, "pi-leftovers"); statuses.push(text); },
     onTerminalInput(listener: NonNullable<typeof input>) {
       assert.equal(mode, "tui");
       input = listener;
@@ -32,7 +34,7 @@ function harness(mode: ExtensionCommandContext["mode"], list?: Parameters<typeof
     },
   }, {
     get(target, property) {
-      if (property !== "notify" && property !== "onTerminalInput") assert.fail(`Unexpected UI access: ${String(property)}`);
+      if (property !== "notify" && property !== "onTerminalInput" && property !== "setStatus") assert.fail(`Unexpected UI access: ${String(property)}`);
       if (mode === "json" || mode === "print") assert.fail(`Noninteractive UI access: ${String(property)}`);
       return target[property];
     },
@@ -54,7 +56,7 @@ function harness(mode: ExtensionCommandContext["mode"], list?: Parameters<typeof
   });
   registerLeftovers(pi, { state: emptyState, ...list, stderr: (message) => stderr.push(message) });
   assert.ok(handler);
-  return { notify, stderr, get input() { return input; }, run: (args: string) => handler!(args, ctx) };
+  return { notify, stderr, statuses, get input() { return input; }, run: (args: string) => handler!(args, ctx) };
 }
 
 test("delivers list and help through mode-specific output, including RPC with hasUI true", async () => {
@@ -69,6 +71,7 @@ test("delivers list and help through mode-specific output, including RPC with ha
     assert.deepEqual(calls, [mode !== "tui"]);
     assert.equal(mode === "tui" || mode === "rpc" ? fake.stderr.length : fake.notify.length, 0);
     assert.equal(fake.input, undefined);
+    assert.deepEqual(fake.statuses, mode === "tui" ? ["Scanning saved Pi sessions… · Esc to cancel", undefined] : []);
   }
 });
 
@@ -83,6 +86,7 @@ test("cancels on Esc, allows only one command at once, and obeys the host signal
   await running;
   assert.match(fake.notify[1], /cancelled/);
   assert.equal(fake.input, undefined);
+  assert.deepEqual(fake.statuses, ["Scanning saved Pi sessions… · Esc to cancel", undefined]);
   const aborted = harness("rpc", { list: async () => assert.fail("should not start a scan") }, AbortSignal.abort());
   await aborted.run("list");
   assert.match(aborted.notify[0], /cancelled/);

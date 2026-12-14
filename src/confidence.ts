@@ -101,6 +101,7 @@ function temporalRank(callTime: number, observed: number | null, now: number): P
 function requestedVersionMatches(item: ReconcileEvidence, observed: string | null): boolean {
   if (item.selectorUnverified) return false;
   if (item.requestedVersion === undefined) return true;
+  if (item.manager === "go" && item.requestedVersion === "latest") return !!observed && /^v\d+\.\d+\.\d+/.test(observed);
   // npm accepts v-prefixed exact versions, but inventory reports them without v.
   const requested = item.manager === "npm" ? item.requestedVersion.replace(/^v(?=\d)/, "") : item.requestedVersion;
   return requested === observed;
@@ -133,6 +134,7 @@ function reconcileGroup<T extends ReconcileEvidence>(group: readonly T[], identi
     reason = "The package is no longer installed in this scope.";
   } else if (conflictingSelectors) reason = "The attributed evidence has conflicting requested versions.";
   else if (!requestedVersionMatches(evidence, inspection.fingerprint.version)) reason = "The requested version or selector does not match a verified installed version.";
+  else if (uncertainty.has("execution")) reason = "Installed now, but this shell command does not establish that the install ran.";
   else ({ confidence, reason } = temporalRank(call.timestamp, observed, now));
 
   const reasons: string[] = [];

@@ -127,10 +127,14 @@ from pathlib import Path
 norm=lambda s: re.sub(r"[-_.]+", "-", s).lower()
 base=Path(sys.base_prefix).resolve()
 stdlib=Path(sysconfig.get_path("stdlib")).resolve()
+# The runner uses a disposable HOME. Resolve the account site without
+# processing .pth files or enabling imports from the user's packages.
+import pwd
+os.environ["HOME"]=pwd.getpwuid(os.getuid()).pw_dir
 user=site.getusersitepackages()
 users=[user] if isinstance(user,str) else list(user or [])
 roots=[]
-for kind, values in (("system", [sysconfig.get_path("purelib"), sysconfig.get_path("platlib")]), ("user", users)):
+for kind, values in (("system", [sysconfig.get_path("purelib"), sysconfig.get_path("platlib"), *site.getsitepackages()]), ("user", users)):
   for raw in values:
     if not raw: continue
     p=Path(raw).expanduser().resolve()
@@ -243,13 +247,19 @@ function pipId(fingerprint: InstallFingerprint) {
     ? { scope: match[1] as "user" | "system", externallyManaged: match[2] === "managed", pipAvailable: match[3] === "pip", metadata: match[4] } : undefined;
 }
 
-export const pipUninstallArgs = (name: string) => [
-  "-I", "-m", "pip", "--disable-pip-version-check", "--no-input", "uninstall", "-y", "--", name,
+// -I hides user distributions. Load system pip first, then make only the
+// verified metadata directory visible without running user site startup hooks.
+// Older pip snapshots its working set on import. Register the site with that
+// backend directly; newer importlib-based pip discovers metadata on sys.path.
+const userPip = "import sys; from pip._internal.cli.main import main; site=sys.argv.pop(1); pkg=sys.modules.get('pip._vendor.pkg_resources'); pkg.working_set.add_entry(site) if pkg else sys.path.append(site); sys.exit(main())";
+export const pipUninstallArgs = (name: string, userSite?: string) => [
+  ...(userSite ? ["-I", "-c", userPip, userSite] : ["-I", "-m", "pip"]),
+  "--disable-pip-version-check", "--no-input", "uninstall", "-y", "--", name,
 ];
 
 export const validatePipPlan: PlanValidator = (plan, fingerprint, approved): plan is Extract<RemovalPlan, { kind: "argv" }> => {
   const id = pipId(fingerprint);
-  const args = pipUninstallArgs(fingerprint.normalizedName);
+  const args = pipUninstallArgs(fingerprint.normalizedName, id?.scope === "user" ? fingerprint.location : undefined);
   return !!id && !id.externallyManaged && id.pipAvailable && approved.get(fingerprint.scope) === fingerprint.executable
     && /^[a-f0-9]{64}$/.test(fingerprint.executableStamp ?? "") && Boolean(fingerprint.instanceId)
     && plan.kind === "argv" && plan.executable === fingerprint.executable && plan.args.length === args.length
@@ -259,7 +269,9 @@ export const validatePipPlan: PlanValidator = (plan, fingerprint, approved): pla
 /** Resolve only a system Python from well-known roots; never trust a project or user shim. */
 export async function systemPythonRuntime(env: NodeJS.ProcessEnv = process.env): Promise<TrustedCommandOptions | undefined> {
   const path = (env.PATH ?? "").split(delimiter).filter((item) => isAbsolute(item));
-  const bins = [...new Set([...path, "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"] )];
+  // /usr/bin/python3 is a launcher on macOS, not the interpreter it starts.
+  const bins = [...new Set([...path, "/usr/bin", "/usr/local/bin", "/opt/homebrew/bin"]
+    .map(bin => process.platform === "darwin" && bin === "/usr/bin" ? "/Library/Developer/CommandLineTools/usr/bin" : bin))];
   for (const bin of bins) {
     try {
       const executable = await realpath(`${bin}/python3`);
@@ -315,7 +327,7 @@ export function createPipAdapter({ runtime = () => systemPythonRuntime() }: {
       if (evidence.requestedVersion !== undefined && evidence.requestedVersion !== fingerprint.version) {
         return manual("The requested pip version does not verify the installed version.");
       }
-      return { kind: "argv", executable: fingerprint.executable, args: pipUninstallArgs(fingerprint.normalizedName) };
+      return { kind: "argv", executable: fingerprint.executable, args: pipUninstallArgs(fingerprint.normalizedName, id.scope === "user" ? fingerprint.location : undefined) };
     },
     describeSource(evidence, selector) {
       const parsed = parsePip(evidence.command);

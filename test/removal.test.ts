@@ -231,7 +231,8 @@ test("production wiring pins a fake npm and rejects changed source before making
   await writeFile(path, [
     { type: "session", id: "fixture", version: 3, cwd: "/fixture/work", timestamp: time },
     { type: "message", timestamp: time, message: { role: "assistant", content: [{
-      type: "toolCall", id: "one", name: "bash", arguments: { command: "npm i -g @scope/tool@1.2.3" },
+      // A trailing status report is stripped for parsing; the source check must agree.
+      type: "toolCall", id: "one", name: "bash", arguments: { command: "npm i -g @scope/tool@1.2.3; echo exit=${PIPESTATUS[0]}" },
     }] } },
     { type: "message", timestamp: time, message: { role: "toolResult", toolCallId: "one", toolName: "bash", isError: false } },
   ].map((value) => JSON.stringify(value)).join("\n") + "\n");
@@ -251,11 +252,15 @@ test("production wiring pins a fake npm and rejects changed source before making
     const [raw] = parseShellCall(call).flatMap(manager.detect);
     return ready(executor, { mode: "tui", evidence: { ...raw, identity: scoped }, inspection: observed, reference: material.reference });
   };
-  const stale = await review();
-  await appendFile(path, "\n");
-  assert.equal((await executor.execute({ mode: "tui", choice: "remove", proposal: stale })).status, "blocked");
+  const rewritten = await review();
+  const original = await readFile(path);
+  await writeFile(path, original.toString().replace("npm i -g @scope/tool@1.2.3", "npm i -g other@9.9.9"));
+  assert.equal((await executor.execute({ mode: "tui", choice: "remove", proposal: rewritten })).status, "blocked");
   await assert.rejects(stat(log), { code: "ENOENT" });
+  await writeFile(path, original);
   const proposal = await review();
+  // Pi appending to the still-open session is not a rewrite.
+  await appendFile(path, "\n");
   assert.deepEqual(await executor.execute({ mode: "tui", choice: "remove", proposal }), { status: "removed", historyRecorded: true });
   assert.deepEqual((await readFile(log, "utf8")).trimEnd().split("\n"), proposal.plan.args);
   await assert.rejects(stat(packageDir), { code: "ENOENT" });

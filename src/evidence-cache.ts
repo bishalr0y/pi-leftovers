@@ -4,7 +4,7 @@ import { lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Manager, ShellCall, Uncertainty } from "./contracts.ts";
 import { discoverSessions, readSession, type SessionDiagnostic, type SessionFile } from "./sessions.ts";
-import { parseShellCall } from "./split.ts";
+import { parseShellCall, shellParserVersion } from "./split.ts";
 
 const schemaVersion = 2;
 const maxCacheBytes = 1024 * 1024;
@@ -15,11 +15,12 @@ const exactVersion = /^v?(\d{1,6}\.\d{1,6}\.\d{1,6})$/;
 type Stamp = Pick<Stats, "size" | "mtimeMs" | "ctimeMs" | "dev" | "ino">;
 const stampKeys = ["size", "mtimeMs", "ctimeMs", "dev", "ino"] as const;
 /** Unbounded tags and ranges must not enter the cache. */
-export type CachedSelector = "none" | "redacted" | { readonly exact: string };
+export type CachedSelector = "none" | "redacted" | "latest" | { readonly exact: string };
 
-export function projectEvidenceSelector(requested: string | undefined): CachedSelector {
+export function projectEvidenceSelector(requested: string | undefined, manager?: string): CachedSelector {
+  if (manager === "go" && requested === "latest") return "latest";
   if (requested === undefined) return "none";
-  const version = exactVersion.exec(requested)?.[1];
+  const version = exactVersion.test(requested) && manager === "go" ? requested : exactVersion.exec(requested)?.[1];
   return version === undefined ? "redacted" : { exact: version };
 }
 
@@ -89,6 +90,10 @@ function equalStamp(a: unknown, b: Stamp): boolean {
   return Boolean(row && stampKeys.every((name) => row[name] === b[name]));
 }
 
+function sameInode(a: Stamp, b: Stamp): boolean {
+  return a.dev === b.dev && a.ino === b.ino;
+}
+
 async function getStamp(file: SessionFile): Promise<Stamp | undefined> {
   const rel = relative(file.root, file.path);
   if (!isAbsolute(file.root) || !isAbsolute(file.path) || !rel || rel === ".." || rel.startsWith(`..${sep}`)
@@ -145,9 +150,10 @@ function validateDatum(value: unknown, detectors: Map<string, EvidenceDetector>)
   const { manager, normalizedName, timestamp, callIndex, manualOnly, sudo, uncertainty, selector } = item;
   const base = { manager, normalizedName, timestamp: timestamp as number, callIndex: callIndex as number,
     manualOnly, sudo, uncertainty: uncertainty as Uncertainty[] };
+  if (manager === "go" && selector === "latest") return { ...base, selector };
   if (selector === "none" || selector === "redacted") return { ...base, selector, manualOnly: manualOnly || selector === "redacted" };
   const exact = record(selector)?.exact;
-  if (typeof exact !== "string" || exactVersion.exec(exact)?.[1] !== exact) return undefined;
+  if (typeof exact !== "string" || (manager === "go" ? !exactVersion.test(exact) : exactVersion.exec(exact)?.[1] !== exact)) return undefined;
   return { ...base, selector: { exact } };
 }
 
@@ -190,7 +196,7 @@ function extract(calls: readonly ShellCall[], detectors: Map<string, EvidenceDet
       for (const detector of detectors.values()) {
         for (const item of detector.detect(command)) {
           if (item.manager !== detector.id || !cacheableName(item.normalizedName, detector)) continue;
-          const selector = projectEvidenceSelector(item.requestedVersion);
+          const selector = projectEvidenceSelector(item.requestedVersion, detector.id);
           const uncertainty = [...new Set([...item.uncertainty, ...command.uncertainty])].sort();
           data.push({ manager: detector.id, normalizedName: item.normalizedName, selector, timestamp: call.timestamp, callIndex,
             sudo: command.context.sudo, uncertainty,
@@ -213,7 +219,7 @@ export async function scanEvidence({ agentDir, sessionsRoot, detectors, onDiagno
     }
     active.set(detector.id, detector);
   }
-  const registry = digest(JSON.stringify([...active.values()].map(({ id, version }) => [id, version])));
+  const registry = digest(JSON.stringify([shellParserVersion, [...active.values()].map(({ id, version }) => [id, version])]));
   const agent = resolve(agentDir ?? (await import("@earendil-works/pi-coding-agent")).getAgentDir());
   signal?.throwIfAborted();
   const cache = await prepareCache(agent, readOnly);
@@ -279,11 +285,40 @@ export async function scanEvidence({ agentDir, sessionsRoot, detectors, onDiagno
   return { evidence, sessions, cacheHits, sessionReads, unstableSessions };
 }
 
-/** Resolve one provenance reference on demand. Re-detect the item before trusting its cached attribution. */
-export async function readEvidenceCall(reference: EvidenceReference, signal?: AbortSignal): Promise<ShellCall | undefined> {
+/**
+ * Resolve one provenance reference on demand. Re-detect the item before trusting its cached attribution.
+ *
+ * Pi appends to a session that is still open, so a grown file is normal. If the
+ * file is the same inode and only grew, re-read it and accept the one call
+ * with the recorded timestamp (and call id, when known). Callers still compare
+ * the command, cwd and result before acting. Truncated or replaced files fail.
+ */
+export async function readEvidenceCall(reference: EvidenceReference, signal?: AbortSignal,
+  expected?: { readonly timestamp: number; readonly callId?: string }): Promise<ShellCall | undefined> {
   signal?.throwIfAborted();
-  if (!Number.isSafeInteger(reference.callIndex) || reference.callIndex < 0
-    || !equalStamp(await getStamp(reference.file), reference.stamp)) return undefined;
+  if (!Number.isSafeInteger(reference.callIndex) || reference.callIndex < 0) return undefined;
+  const before = await getStamp(reference.file);
+  if (!before) return undefined;
+  const unchanged = equalStamp(before, reference.stamp);
+  const grown = !unchanged && expected !== undefined && sameInode(before, reference.stamp) && before.size > reference.stamp.size;
+  if (!unchanged && !grown) return undefined;
   const calls = await readSession(reference.file, undefined, signal);
-  return equalStamp(await getStamp(reference.file), reference.stamp) ? calls[reference.callIndex] : undefined;
+  const after = await getStamp(reference.file);
+  // Pi often appends again while we read. Same inode that only grew is still this file.
+  if (!after || !sameInode(after, before) || after.size < before.size) return undefined;
+  if (unchanged && equalStamp(after, before)) return calls[reference.callIndex];
+  return findGrownCall(calls, reference.callIndex, expected);
+}
+
+function findGrownCall(calls: readonly ShellCall[], callIndex: number, expected?: { readonly timestamp: number; readonly callId?: string }) {
+  if (!expected) return undefined;
+  const realId = expected.callId && expected.callId !== String(callIndex) ? expected.callId : undefined;
+  if (realId) {
+    const matching = calls.filter((call) => call.callId === realId && call.timestamp === expected.timestamp);
+    return matching.length === 1 ? matching[0] : undefined;
+  }
+  const matching = calls.filter((call) => call.timestamp === expected.timestamp);
+  if (matching.length === 1) return matching[0];
+  const atIndex = calls[callIndex];
+  return atIndex?.timestamp === expected.timestamp ? atIndex : undefined;
 }
