@@ -46,8 +46,9 @@ hits, zero session reads, zero probes and zero processes.
 
 Reference run (macOS 27.2, arm64, Node v26.13.1): cold 54 ms, warm extraction
 10.7 ms, warm end-to-end 11.6 ms, 12 managers inspected once each, 0 probes,
-0 processes. CI runs the same test on ubuntu-24.04 and macos-15 with Node
-22.19.0.
+0 processes. CI runs the same test on Node 22.19.0: Ubuntu 24.04 on pull
+requests and pushes to main, and macOS 15 weekly or on demand via the
+[macOS compatibility workflow](../.github/workflows/macos-compatibility.yml).
 
 ## Limitations
 

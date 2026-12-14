@@ -1,0 +1,15 @@
+name: macOS compatibility
+
+on:
+  schedule:
+    - cron: '17 6 * * 2' # Tuesdays at 06:17 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    uses: ./.github/workflows/package-checks.yml
+    with:
+      macos: true
