@@ -1,6 +1,6 @@
 {
   "name": "pi-leftovers",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Scan historical Pi sessions. Review leftover host installs. Remove one at a time.",
   "type": "module",
   "license": "MIT",
