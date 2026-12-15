@@ -10,6 +10,7 @@
 
 <p align="center">
   <a href="https://www.npmjs.com/package/pi-leftovers"><img alt="npm" src="https://img.shields.io/npm/v/pi-leftovers?style=flat-square&color=82aaff&labelColor=1e2030"></a>
+  <a href="https://www.npmjs.com/package/pi-leftovers"><img alt="npm weekly downloads" src="https://img.shields.io/npm/dw/pi-leftovers?style=flat-square&label=downloads&color=82aaff&labelColor=1e2030"></a>
   <a href="https://github.com/bishalr0y/pi-leftovers/actions/workflows/package-checks.yml"><img alt="CI" src="https://img.shields.io/github/actions/workflow/status/bishalr0y/pi-leftovers/package-checks.yml?style=flat-square&label=checks&color=c3e88d&labelColor=1e2030"></a>
   <img alt="Linux and macOS" src="https://img.shields.io/badge/platform-linux%20%7C%20macOS-c099ff?style=flat-square&labelColor=1e2030">
   <img alt="Node 22.19+" src="https://img.shields.io/badge/node-%E2%89%A522.19-ffc777?style=flat-square&labelColor=1e2030">
